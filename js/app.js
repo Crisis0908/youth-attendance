@@ -1,0 +1,635 @@
+/**
+ * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 마감/초기화 제어 (v1.0.0)
+ */
+import { esc, getDayOfWeekKo, initTheme, toggleTheme } from './config.js?v=1.0.0';
+import {
+    apiBootstrap,
+    apiFinalizeSession,
+    apiPing,
+    apiResetSession,
+    apiSaveAttendance,
+    apiSaveAwardConfig,
+    apiSaveSession,
+    clearAccessCode,
+    getAccessCode,
+    getGasUrl,
+    getRememberCode,
+    setAccessCode,
+    setGasUrl
+} from './api.js?v=1.0.0';
+import {
+    applyBootstrapData,
+    getDirtyRecords,
+    isMaster,
+    isViewer,
+    markSynced,
+    state
+} from './state.js?v=1.0.0';
+import {
+    getAllRegularStats,
+    getLiveClassProgress,
+    initCheckView,
+    renderCheckView
+} from './checkView.js?v=1.0.0';
+import { initReportView, renderReportView } from './reportView.js?v=1.0.0';
+import { initAdminView, openGuestModal, renderAdminView } from './adminView.js?v=1.0.0';
+
+let toastTimer = null;
+let isConnected = false;
+let isAuthSubmitting = false;
+
+/* ============================================================================
+ * 공통 UI 헬퍼 (토스트 · 로딩 · 헤더 배지 · 권한별 화면 가시성)
+ * ========================================================================== */
+function showToast(msg) {
+    const el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 3400);
+}
+
+function setLoading(isLoading, text = '구글 시트 동기화 중...') {
+    const el = document.getElementById('loadingOverlay');
+    const txt = document.getElementById('loadingText');
+    if (txt) txt.textContent = text;
+    if (el) el.classList.toggle('hidden', !isLoading);
+}
+
+function updateHeaderRoleBadge(connected) {
+    isConnected = connected;
+    const el = document.getElementById('headerRoleBadge');
+    if (!el) return;
+
+    if (!connected || !state.authUser) {
+        el.textContent = '미연결';
+        el.className = 'badge badge-muted';
+        return;
+    }
+
+    const u = state.authUser;
+    if (u.role === 'MASTER_ADMIN') {
+        el.textContent = `마스터 · ${u.name}`;
+        el.className = 'badge badge-master';
+    } else if (u.role === 'VIEWER') {
+        el.textContent = `열람 전용 · ${u.name}`;
+        el.className = 'badge badge-viewer';
+    } else {
+        el.textContent = `${u.assigned_class_name || u.assigned_class_id} · ${u.name}`;
+        el.className = 'badge badge-ok';
+    }
+}
+
+function applyRoleVisibility() {
+    const master = isMaster();
+    const viewer = isViewer();
+
+    // 메인 3개 탭 노출 제어
+    document.getElementById('tabBtnCheck')?.classList.toggle('hidden', viewer);
+    document.getElementById('tabBtnReport')?.classList.remove('hidden');
+    document.getElementById('tabBtnAdmin')?.classList.toggle('hidden', !master);
+
+    // 마스터 전용 개별 컨트롤 제어 (접이식 서랍·툴바는 checkView.js가 상태에 맞춰 관리)
+    document.getElementById('btnResetDate')?.classList.toggle('hidden', !master);
+    document.getElementById('btnToggleSessionPanel')?.classList.toggle('hidden', !master);
+    document.getElementById('btnFinalizeSession')?.classList.toggle('hidden', !master);
+    document.getElementById('masterClassProgressCard')?.classList.toggle('hidden', !master);
+    document.getElementById('masterAwardControlCard')?.classList.toggle('hidden', !master);
+
+    // 허용되지 않은 탭에 머물러 있으면 안전한 기본 탭으로 이동
+    if (viewer && state.activeTab !== 'report') {
+        switchTab('report', true);
+    } else if (!master && state.activeTab === 'admin') {
+        switchTab('check', true);
+    }
+}
+
+function switchTab(tabName, skipRender = false) {
+    if (isViewer() && tabName !== 'report') tabName = 'report';
+    if (!isMaster() && tabName === 'admin') tabName = 'check';
+
+    state.activeTab = tabName;
+    document.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === tabName);
+    });
+    document.querySelectorAll('.tab-panel').forEach((panel) => {
+        panel.classList.toggle('active', panel.id === `tab-${tabName}`);
+    });
+
+    if (skipRender) return;
+    if (tabName === 'check') renderCheckView();
+    if (tabName === 'report') renderReportView();
+    if (tabName === 'admin') renderAdminView();
+}
+
+function renderAll() {
+    applyRoleVisibility();
+    if (!isViewer()) renderCheckView();
+    renderReportView();
+    if (isMaster()) renderAdminView();
+}
+
+/* ============================================================================
+ * 서버 데이터 로드 (인증 오류와 렌더링 오류 완전 격리)
+ * ========================================================================== */
+async function loadDateData(targetDate, opts = {}) {
+    let data;
+    try {
+        setLoading(true, `${targetDate} 출석부 불러오는 중...`);
+        data = await apiBootstrap(targetDate);
+    } catch (err) {
+        const errMsg = String(err?.message || '연결에 실패했습니다.');
+        if (errMsg.includes('코드') || errMsg.includes('일치하지')) {
+            clearAccessCode();
+        }
+        updateHeaderRoleBadge(false);
+        showToast(errMsg);
+        if (!opts.skipOpenModalOnFail) {
+            openAuthModal();
+        }
+        setLoading(false);
+        return false;
+    }
+
+    // 1) 서버 인증 통과 즉시 검증된 코드 저장 및 인증 창 자동 닫기
+    if (opts.codeToCommit) {
+        setAccessCode(opts.codeToCommit.code, opts.codeToCommit.remember);
+    }
+    closeAuthModal();
+
+    // 2) 화면 렌더링은 별도 try/catch로 분리
+    try {
+        const prevRole = state.authUser?.role || '';
+        const restored = applyBootstrapData(data);
+        updateHeaderRoleBadge(true);
+
+        // 로그인 직후 또는 역할 변경 시 역할에 맞는 시작 탭 자동 진입
+        if (opts.isFreshLogin || prevRole !== state.authUser?.role) {
+            state.activeTab = isViewer() ? 'report' : 'check';
+            switchTab(state.activeTab, true);
+        }
+
+        renderAll();
+
+        if (restored > 0) {
+            showToast(`미저장 로컬 기록 ${restored}명을 복원했습니다. [우리 반 저장]을 눌러주세요.`);
+        }
+    } catch (renderErr) {
+        console.error('renderAll error:', renderErr);
+        showToast(`화면 표시 중 오류가 발생했습니다: ${renderErr.message}`);
+    } finally {
+        setLoading(false);
+    }
+
+    return true;
+}
+
+/* ============================================================================
+ * 출석 저장 · 마스터 최종 마감 · 날짜 초기화 · 시상 기준 저장
+ * ========================================================================== */
+async function syncAttendance() {
+    if (isViewer()) return;
+
+    const records = getDirtyRecords();
+    const sessionMeta = {
+        session_type: state.session.session_type,
+        count_in_rate: state.session.count_in_rate,
+        event_note: state.session.event_note
+    };
+
+    if (records.length === 0 && !isMaster()) {
+        showToast('변경된 출석 기록이 없습니다.');
+        return;
+    }
+
+    try {
+        setLoading(true, '구글 시트에 저장 중...');
+        if (records.length > 0) {
+            await apiSaveAttendance({
+                session_id: state.date,
+                session_meta: isMaster() ? sessionMeta : undefined,
+                records
+            });
+            markSynced();
+        } else if (isMaster()) {
+            await apiSaveSession({ ...state.session, ...sessionMeta, session_id: state.date });
+        }
+
+        const fresh = await apiBootstrap(state.date);
+        applyBootstrapData(fresh);
+        renderAll();
+        showToast(
+            records.length > 0
+                ? `${records.length}명 출석·암송·참빛 기록이 저장되었습니다.`
+                : '일정 정보가 저장되었습니다.'
+        );
+    } catch (err) {
+        showToast(err.message);
+    } finally {
+        setLoading(false);
+    }
+}
+
+function openFinalizeModal() {
+    if (!isMaster()) return;
+
+    const stats = getAllRegularStats();
+    const progress = getLiveClassProgress();
+    const isBreak = state.session.session_type === '휴회';
+    const dayKo = getDayOfWeekKo(state.date);
+
+    const summaryEl = document.getElementById('finalizeSummaryText');
+    if (summaryEl) {
+        summaryEl.innerHTML = `
+      <strong>${esc(state.date)} (${esc(dayKo)}) · ${esc(state.session.session_type)}</strong><br />
+      정시 ${stats.onTime}명 · 지각 ${stats.late}명 · 결석 ${stats.absent}명 · 암송 ${stats.mem}명 · 참빛 ${stats.chamvit}명
+    `;
+    }
+
+    const classBox = document.getElementById('finalizeClassProgressBox');
+    if (classBox) {
+        const items = progress.classes.map((c) => {
+            const icon = c.status === 'complete' ? '완료' : (c.status === 'partial' ? '일부' : '미입력');
+            return `${esc(c.name)}(${c.checked_cnt}/${c.active_total}·${icon})`;
+        });
+        classBox.innerHTML = `
+      <strong>8개 분반 입력 현황 (${progress.completed_classes_cnt}/${progress.total_classes}반 완료)</strong><br />
+      <span class="muted">${items.join(' · ')}</span>
+    `;
+    }
+
+    // 미입력 분반 존재 시 빨간 경고 배너 및 이중 잠금
+    const hasIncomplete = !isBreak && progress.incomplete_class_names.length > 0;
+    const warnBanner = document.getElementById('finalizeWarningBanner');
+    const warnText = document.getElementById('finalizeWarningText');
+    const warnChk = document.getElementById('finalizePendingConfirmChk');
+    const confirmBtn = document.getElementById('btnConfirmFinalize');
+
+    if (warnBanner) warnBanner.classList.toggle('hidden', !hasIncomplete);
+    if (warnText && hasIncomplete) {
+        const pendingPart = progress.pending_class_names.length
+            ? `미입력 반: ${progress.pending_class_names.join(', ')}`
+            : `미완료 반: ${progress.incomplete_class_names.join(', ')}`;
+        warnText.textContent = `${pendingPart} — 그대로 마감하면 미체크 학생이 결석(연락X) 처리됩니다.`;
+    }
+    if (warnChk) warnChk.checked = false;
+    if (confirmBtn) confirmBtn.disabled = hasIncomplete;
+
+    const unmarkedInfo = document.getElementById('finalizeUnmarkedInfo');
+    if (unmarkedInfo) {
+        unmarkedInfo.textContent = stats.unmarked > 0
+            ? `전체 활동 학생 ${stats.total}명 중 미체크 학생이 ${stats.unmarked}명 있습니다.`
+            : `전체 활동 학생 ${stats.total}명 전원 체크가 완료되었습니다.`;
+    }
+
+    const autoCheck = document.getElementById('finalizeAutoMarkNoContact');
+    if (autoCheck) {
+        autoCheck.checked = !isBreak;
+        autoCheck.disabled = isBreak;
+    }
+
+    const modal = document.getElementById('finalizeModal');
+    if (modal) {
+        modal.classList.remove('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+}
+
+function closeFinalizeModal() {
+    const modal = document.getElementById('finalizeModal');
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+}
+
+async function finalizeCurrentSession() {
+    if (!isMaster()) return;
+    const autoMark = document.getElementById('finalizeAutoMarkNoContact')?.checked ?? true;
+    closeFinalizeModal();
+
+    const sessionMeta = {
+        session_type: state.session.session_type,
+        count_in_rate: state.session.count_in_rate,
+        event_note: state.session.event_note
+    };
+
+    try {
+        setLoading(true, '주간 최종 마감 및 보고서 집계 중...');
+        const dirtyRecords = getDirtyRecords();
+        if (dirtyRecords.length > 0) {
+            await apiSaveAttendance({
+                session_id: state.date,
+                session_meta: sessionMeta,
+                records: dirtyRecords
+            });
+            markSynced();
+        }
+
+        const res = await apiFinalizeSession({
+            session_id: state.date,
+            auto_mark_no_contact: autoMark,
+            session_meta: sessionMeta
+        });
+
+        const fresh = await apiBootstrap(state.date);
+        applyBootstrapData(fresh);
+        state.reportSubTab = 'weekly';
+        renderAll();
+        switchTab('report');
+        showToast(`최종 마감 완료 (미체크 자동 결석 ${res.auto_marked_count}명 · Weekly_Summary 기록됨)`);
+    } catch (err) {
+        showToast(err.message);
+    } finally {
+        setLoading(false);
+    }
+}
+
+function openResetModal() {
+    if (!isMaster()) return;
+    const logCount = Object.values(state.logsMap).filter((l) => l && l.attendance_status).length;
+    const hasSummary = state.weeklySummaries.some((s) => s.session_id === state.date);
+    const dirtyCount = state.dirtyIds.size;
+
+    const summaryBox = document.getElementById('resetSummaryBox');
+    if (summaryBox) {
+        summaryBox.innerHTML = `
+      <strong>대상 날짜: ${esc(state.date)} (${esc(state.session.session_type || '정규')})</strong><br />
+      현재 기록: 출석 체크 ${logCount}명 · 주간 마감 보고서 ${hasSummary ? '1건' : '없음'}${dirtyCount > 0 ? ` · 미저장 ${dirtyCount}명` : ''}
+    `;
+    }
+
+    const labelEl = document.getElementById('resetConfirmLabel');
+    if (labelEl) labelEl.textContent = `${state.date} 기록만 삭제하는 것을 확인했습니다.`;
+
+    const chk = document.getElementById('resetConfirmCheckbox');
+    if (chk) chk.checked = false;
+
+    const confirmBtn = document.getElementById('btnConfirmReset');
+    if (confirmBtn) confirmBtn.disabled = true;
+
+    const modal = document.getElementById('resetModal');
+    if (modal) {
+        modal.classList.remove('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+}
+
+function closeResetModal() {
+    const modal = document.getElementById('resetModal');
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+}
+
+async function executeResetSession() {
+    if (!isMaster()) return;
+    const targetDate = state.date;
+    closeResetModal();
+
+    try {
+        setLoading(true, `${targetDate} 기록 초기화 중...`);
+        const res = await apiResetSession(targetDate);
+        markSynced();
+        state.filterStatus = '전체';
+
+        const fresh = await apiBootstrap(targetDate);
+        applyBootstrapData(fresh);
+        renderAll();
+        showToast(`${targetDate} 초기화 완료 (로그 ${res.deleted_logs}건 · 보고서 ${res.deleted_summaries}건 삭제)`);
+    } catch (err) {
+        showToast(err.message);
+    } finally {
+        setLoading(false);
+    }
+}
+
+async function handleSaveAwardConfig(draftCfg) {
+    if (!isMaster()) return;
+    try {
+        setLoading(true, '시상 기준을 전체 교사 화면에 저장 중...');
+        const res = await apiSaveAwardConfig(draftCfg);
+        state.awardConfig = { ...res.award_config };
+        state.awardConfigDraft = { ...res.award_config };
+        renderReportView();
+        showToast('시상 기준과 집계 종료일이 전체 교사 화면에 저장되었습니다.');
+    } catch (err) {
+        showToast(err.message);
+    } finally {
+        setLoading(false);
+    }
+}
+
+/* ============================================================================
+ * 초간단 교사 코드 인증 모달
+ * ========================================================================== */
+function openAuthModal() {
+    const codeInput = document.getElementById('inputAccessCode');
+    const rememberChk = document.getElementById('chkRememberCode');
+    const urlInput = document.getElementById('inputGasUrl');
+    const advDetails = document.getElementById('advancedServerDetails');
+
+    const currentUrl = getGasUrl();
+    if (codeInput) {
+        codeInput.value = getAccessCode();
+        codeInput.type = 'password';
+    }
+    const visBtn = document.getElementById('btnToggleCodeVis');
+    if (visBtn) visBtn.textContent = '보기';
+
+    if (rememberChk) rememberChk.checked = getRememberCode();
+    if (urlInput) urlInput.value = currentUrl;
+    // config.js에 아직 URL이 내장되지 않았다면 고급 서버 설정을 자동 펼침
+    if (advDetails) advDetails.open = !currentUrl;
+
+    const modal = document.getElementById('authModal');
+    if (modal) {
+        modal.classList.remove('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+}
+
+function closeAuthModal() {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+    }
+    const modal = document.getElementById('authModal');
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+}
+
+/* ============================================================================
+ * 앱 부트스트랩
+ * ========================================================================== */
+function initApp() {
+    initTheme();
+
+    // 헤더 액션
+    document.getElementById('btnToggleTheme')?.addEventListener('click', () => {
+        const next = toggleTheme();
+        if (state.report) renderReportView();
+        showToast(next === 'dark' ? '다크 모드로 전환되었습니다.' : '라이트 모드로 전환되었습니다.');
+    });
+
+    document.querySelector('.tab-bar')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.tab-btn');
+        if (btn && !btn.classList.contains('hidden')) {
+            switchTab(btn.dataset.tab);
+        }
+    });
+
+    document.getElementById('btnOpenAuth')?.addEventListener('click', openAuthModal);
+    document.getElementById('btnRefresh')?.addEventListener('click', () => loadDateData(state.date));
+
+    // 인증 모달 이벤트
+    document.getElementById('btnToggleCodeVis')?.addEventListener('click', () => {
+        const input = document.getElementById('inputAccessCode');
+        const btn = document.getElementById('btnToggleCodeVis');
+        if (!input || !btn) return;
+        const isHidden = input.type === 'password';
+        input.type = isHidden ? 'text' : 'password';
+        btn.textContent = isHidden ? '숨김' : '보기';
+    });
+
+    document.getElementById('btnClearSavedCode')?.addEventListener('click', () => {
+        clearAccessCode();
+        const input = document.getElementById('inputAccessCode');
+        if (input) input.value = '';
+        updateHeaderRoleBadge(false);
+        showToast('이 기기에 저장된 교사 코드가 삭제되었습니다.');
+    });
+
+    document.getElementById('btnCloseAuthModal')?.addEventListener('click', () => {
+        if (isConnected) closeAuthModal();
+        else showToast('먼저 교사 고유 코드를 입력해 접속해 주세요.');
+    });
+
+    document.getElementById('authModal')?.addEventListener('click', (e) => {
+        if (e.target.id === 'authModal' && isConnected) closeAuthModal();
+    });
+
+    document.getElementById('btnTestPing')?.addEventListener('click', async () => {
+        const url = (document.getElementById('inputGasUrl')?.value || '').trim();
+        try {
+            setLoading(true, '중고등부 서버 연결 확인 중...');
+            const res = await apiPing(url);
+            showToast(`중고등부 서버 연결 성공 (v${res.version} · ${res.server_time})`);
+        } catch (err) {
+            showToast(err.message);
+        } finally {
+            setLoading(false);
+        }
+    });
+
+    document.getElementById('authForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (isAuthSubmitting) return;
+        isAuthSubmitting = true;
+        const submitBtn = document.getElementById('btnAuthSubmit');
+        if (submitBtn) submitBtn.disabled = true;
+
+        try {
+            const urlVal = (document.getElementById('inputGasUrl')?.value || '').trim();
+            const codeVal = (document.getElementById('inputAccessCode')?.value || '').trim();
+            const rememberVal = document.getElementById('chkRememberCode')?.checked ?? true;
+
+            if (urlVal) setGasUrl(urlVal);
+            // 세션에 임시 반영해 서버 검증
+            setAccessCode(codeVal, false);
+
+            const ok = await loadDateData(state.date, {
+                skipOpenModalOnFail: true,
+                isFreshLogin: true,
+                codeToCommit: { code: codeVal, remember: rememberVal }
+            });
+
+            if (ok) {
+                const u = state.authUser;
+                const roleLabel = u?.role === 'VIEWER'
+                    ? '열람 전용'
+                    : (u?.role === 'MASTER_ADMIN' ? '마스터 관리자' : (u?.assigned_class_name || '분반 교사'));
+                showToast(
+                    rememberVal
+                        ? `${u?.name || ''} (${roleLabel}) 접속 완료 · 코드 유지됨`
+                        : `${u?.name || ''} (${roleLabel}) 접속 완료 · 현재 세션만 유지`
+                );
+            } else {
+                const input = document.getElementById('inputAccessCode');
+                if (input) {
+                    input.value = '';
+                    input.focus();
+                }
+            }
+        } finally {
+            isAuthSubmitting = false;
+            if (submitBtn) submitBtn.disabled = false;
+        }
+    });
+
+    // 최종 마감 모달 이벤트
+    document.getElementById('btnCloseFinalizeModal')?.addEventListener('click', closeFinalizeModal);
+    document.getElementById('btnCancelFinalize')?.addEventListener('click', closeFinalizeModal);
+    document.getElementById('finalizePendingConfirmChk')?.addEventListener('change', (e) => {
+        const btn = document.getElementById('btnConfirmFinalize');
+        if (btn) btn.disabled = !e.target.checked;
+    });
+    document.getElementById('btnConfirmFinalize')?.addEventListener('click', finalizeCurrentSession);
+    document.getElementById('finalizeModal')?.addEventListener('click', (e) => {
+        if (e.target.id === 'finalizeModal') closeFinalizeModal();
+    });
+
+    // 날짜 초기화 모달 이벤트
+    document.getElementById('btnCloseResetModal')?.addEventListener('click', closeResetModal);
+    document.getElementById('btnCancelReset')?.addEventListener('click', closeResetModal);
+    document.getElementById('resetConfirmCheckbox')?.addEventListener('change', (e) => {
+        const btn = document.getElementById('btnConfirmReset');
+        if (btn) btn.disabled = !e.target.checked;
+    });
+    document.getElementById('btnConfirmReset')?.addEventListener('click', executeResetSession);
+    document.getElementById('resetModal')?.addEventListener('click', (e) => {
+        if (e.target.id === 'resetModal') closeResetModal();
+    });
+
+    // 뷰 모듈 초기화
+    initCheckView({
+        onDateChange: (d) => loadDateData(d),
+        onSync: syncAttendance,
+        onOpenFinalizeModal: openFinalizeModal,
+        onOpenResetModal: openResetModal,
+        onOpenGuestModal: openGuestModal,
+        onToast: showToast
+    });
+
+    initReportView({
+        onDateChange: (d) => loadDateData(d),
+        onSaveAwardConfig: handleSaveAwardConfig,
+        onToast: showToast
+    });
+
+    initAdminView({
+        onDataChanged: renderAll,
+        setLoading,
+        onToast: showToast
+    });
+
+    // 미저장 기록 이탈 경고
+    window.addEventListener('beforeunload', (e) => {
+        if (state.dirtyIds.size > 0) {
+            e.preventDefault();
+            e.returnValue = '';
+        }
+    });
+
+    // 자동 접속 또는 로그인 모달 표시
+    if (getGasUrl() && getAccessCode()) {
+        loadDateData(state.date, { isFreshLogin: true });
+    } else {
+        openAuthModal();
+    }
+}
+
+document.addEventListener('DOMContentLoaded', initApp);

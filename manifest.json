@@ -1,0 +1,33 @@
+{
+    "id": "youth-attendance-2027",
+    "name": "2027 중고등부 출석부",
+    "short_name": "중고등부 출석부",
+    "start_url": "./index.html",
+    "display": "standalone",
+    "theme_color": "#0f4c5c",
+    "background_color": "#f4f7f8",
+    "icons": [
+        {
+            "src": "./icons/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any maskable"
+        },
+        {
+            "src": "./icons/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any maskable"
+        },
+        {
+            "src": "./icons/apple-touch-icon.png",
+            "sizes": "180x180",
+            "type": "image/png"
+        },
+        {
+            "src": "./icons/favicon.png",
+            "sizes": "48x48",
+            "type": "image/png"
+        }
+    ]
+}

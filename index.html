@@ -1,0 +1,850 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+    <title>2027 중고등부 출석부</title>
+    <link rel="manifest" href="./manifest.json?v=1.0.0" />
+    <link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon.png" />
+    <link rel="shortcut icon" href="./icons/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="stylesheet" href="./css/style.css?v=1.0.0" />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
+</head>
+
+<body>
+    <!-- 상단 고정 헤더 -->
+    <header class="app-header">
+        <div class="header-top">
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true">Y</span>
+                <h1>2027 중고등부 출석부</h1>
+                <span id="headerRoleBadge" class="badge badge-muted">미연결</span>
+            </div>
+            <div class="header-actions">
+                <button id="btnToggleTheme" class="btn btn-ghost btn-sm" type="button" aria-label="테마 전환">다크 모드</button>
+                <button id="btnRefresh" class="btn btn-ghost btn-sm" type="button">새로고침</button>
+                <button id="btnOpenAuth" class="btn btn-ghost btn-sm" type="button">코드/계정</button>
+            </div>
+        </div>
+
+        <!-- 권한별 메인 탭 -->
+        <nav class="tab-bar" role="tablist">
+            <button id="tabBtnCheck" class="tab-btn active" data-tab="check" role="tab" type="button">1. 출석체크</button>
+            <button id="tabBtnReport" class="tab-btn" data-tab="report" role="tab" type="button">2. 리포트·시상</button>
+            <button id="tabBtnAdmin" class="tab-btn master-only hidden" data-tab="admin" role="tab" type="button">3.
+                관리</button>
+        </nav>
+    </header>
+
+    <main class="container">
+        <!-- ===================== TAB 1: 출석체크 (분반교사·마스터) ===================== -->
+        <section id="tab-check" class="tab-panel active">
+            <!-- 날짜 및 일정 요약 바 -->
+            <div class="card session-card">
+                <div class="session-summary-bar">
+                    <div class="session-summary-left">
+                        <input id="sessionDate" class="date-input-compact" type="date" aria-label="예배 날짜" />
+                        <span id="sessionDayBadge" class="tag tag-day">일</span>
+                        <div id="sessionSummaryMeta" class="session-meta-pills"></div>
+                    </div>
+                    <div class="session-summary-actions">
+                        <button id="btnResetDate" class="btn btn-danger-outline btn-sm master-only hidden"
+                            type="button">날짜 초기화</button>
+                        <button id="btnToggleSessionPanel" class="btn btn-outline btn-sm master-only hidden"
+                            type="button" aria-expanded="false">
+                            일정 설정 ▾
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 마스터 전용 일정 설정 서랍 -->
+                <div id="sessionDetailDrawer" class="session-drawer master-only hidden">
+                    <div class="form-grid-3">
+                        <label class="field">
+                            <span>일정 유형</span>
+                            <select id="sessionType">
+                                <option value="정규">정규</option>
+                                <option value="휴회">휴회</option>
+                                <option value="특별행사">특별행사</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>행사·비고</span>
+                            <input id="sessionNote" type="text" placeholder="예: 동계수련회, 설날, 전도집회" />
+                        </label>
+                        <div class="field field-inline-checks">
+                            <label class="toggle-label">
+                                <input id="sessionCountInRate" type="checkbox" checked />
+                                <span>출석률·시상 분모 반영</span>
+                            </label>
+                            <div class="late-setting">
+                                <label class="toggle-label">
+                                    <input id="autoLateToggle" type="checkbox" />
+                                    <span>자동지각</span>
+                                </label>
+                                <input id="lateTimeInput" type="time" value="09:00" aria-label="정규 예배 기준 시각" />
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- 마스터 전용: 8개 분반 입력 완료 현황판 & 내 반/전체 반 전환 -->
+            <div id="masterClassProgressCard" class="card master-progress-card master-only hidden">
+                <div class="section-head compact-head">
+                    <div class="master-progress-title">
+                        <h3>8개 분반 입력 현황</h3>
+                        <span id="classProgressSummaryBadge" class="badge badge-muted">0/8반 완료</span>
+                    </div>
+                    <div class="segmented" id="masterScopeGroup" role="group" aria-label="관리자 조회 범위">
+                        <button type="button" class="seg-btn active" data-scope="my">내 반만</button>
+                        <button type="button" class="seg-btn" data-scope="all">전체 8개 반</button>
+                    </div>
+                </div>
+                <div id="masterClassProgressGrid" class="class-progress-grid"></div>
+            </div>
+
+            <!-- 현재 체크 대상 분반 진행률 배너 -->
+            <div id="checkProgressBanner" class="card progress-banner">
+                <div class="progress-banner-top">
+                    <div class="progress-banner-title">
+                        <span id="checkScopeDivisionTag" class="tag">분반</span>
+                        <strong id="checkScopeTitle">담당 분반 불러오는 중...</strong>
+                    </div>
+                    <span id="checkProgressText" class="progress-text">0 / 0명 (0%)</span>
+                </div>
+                <div class="progress-track" aria-hidden="true">
+                    <div id="checkProgressFill" class="progress-fill" style="width: 0%"></div>
+                </div>
+            </div>
+
+            <!-- 실시간 상태 카운터 · 빠른 필터 6종 (공결 제외, 참빛 추가) -->
+            <div class="stats-strip" id="liveStatsStrip" role="group" aria-label="상태별 빠른 필터">
+                <button type="button" class="stat-pill stat-present" data-status-filter="출석">
+                    <span>정시</span><strong id="cntOnTime">0</strong>
+                </button>
+                <button type="button" class="stat-pill stat-late" data-status-filter="지각">
+                    <span>지각</span><strong id="cntLate">0</strong>
+                </button>
+                <button type="button" class="stat-pill stat-absent" data-status-filter="결석">
+                    <span>결석</span><strong id="cntAbsent">0</strong>
+                </button>
+                <button type="button" class="stat-pill stat-mem" data-status-filter="암송">
+                    <span>암송</span><strong id="cntMem">0</strong>
+                </button>
+                <button type="button" class="stat-pill stat-chamvit" data-status-filter="참빛">
+                    <span>참빛</span><strong id="cntChamvit">0</strong>
+                </button>
+                <button type="button" class="stat-pill stat-unmarked" data-status-filter="미체크">
+                    <span>미체크</span><strong id="cntUnmarked">0</strong>
+                </button>
+            </div>
+
+            <!-- 상태 필터 활성화 안내 바 -->
+            <div id="activeFilterBar" class="active-filter-bar hidden">
+                <span id="activeFilterLabel"></span>
+                <button id="btnClearStatusFilter" class="btn btn-outline btn-sm" type="button">필터 해제</button>
+            </div>
+
+            <!-- 필터 · 정렬 · 검색 · 새친구 추가 툴바 -->
+            <div class="toolbar">
+                <div id="checkClassFilterWrap" class="toolbar-cluster master-only hidden">
+                    <div class="segmented" id="checkDivisionFilter">
+                        <button type="button" class="seg-btn active" data-division="전체">전체</button>
+                        <button type="button" class="seg-btn" data-division="중등반">중등반</button>
+                        <button type="button" class="seg-btn" data-division="고등반">고등반</button>
+                    </div>
+                    <select id="checkClassSelect" class="select-compact" aria-label="분반 선택">
+                        <option value="전체">전체 분반</option>
+                    </select>
+                </div>
+
+                <div class="segmented" id="sortOrderGroup" aria-label="명단 정렬 기준">
+                    <button type="button" class="seg-btn active" data-sort="order_asc">기본순</button>
+                    <button type="button" class="seg-btn" data-sort="grade_asc">학년순</button>
+                    <button type="button" class="seg-btn" data-sort="name_asc">가나다</button>
+                </div>
+
+                <input id="memberSearchInput" class="search-input" type="search" placeholder="이름 또는 초성 검색 (예: ㄱㅅㅇ)" />
+
+                <label class="toggle-label compact">
+                    <input id="showInactiveToggle" type="checkbox" />
+                    <span>새친구·비활성</span>
+                </label>
+
+                <button id="btnAddGuest" class="btn btn-accent btn-sm" type="button">+ 새친구</button>
+            </div>
+
+            <!-- 학생 3상태 + 2토글 출석 카드 영역 -->
+            <div id="memberCardList" class="member-sections"></div>
+
+            <!-- 하단 고정 저장 · 최종 마감 바 -->
+            <div class="sticky-footer">
+                <div class="sticky-footer-inner">
+                    <span id="dirtyBadge" class="badge badge-muted">변경사항 없음</span>
+                    <div class="footer-actions">
+                        <button id="btnSaveAttendance" class="btn btn-primary" type="button">우리 반 저장</button>
+                        <button id="btnFinalizeSession" class="btn btn-success master-only hidden" type="button">이번 주 최종
+                            마감</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ===================== TAB 2: 리포트·시상 (전 교사 열람) ===================== -->
+        <section id="tab-report" class="tab-panel">
+            <div class="subtab-bar" id="reportSubTabBar" role="tablist">
+                <button type="button" class="subtab-btn active" data-subtab="weekly">주간 보고서 · 그래프</button>
+                <button type="button" class="subtab-btn" data-subtab="personal">개인별 누적 · 연말 시상</button>
+            </div>
+
+            <!-- 서브 패널 1: 주간 보고서 · 8반 현황판 · 4종 차트 -->
+            <div id="reportPanelWeekly">
+                <div class="card report-controls">
+                    <div class="report-controls-left">
+                        <label class="field-inline">
+                            <span>조회 주일</span>
+                            <select id="reportDateSelect"></select>
+                        </label>
+                        <label class="field-inline">
+                            <span>추이 구간</span>
+                            <select id="trendRangeSelect">
+                                <option value="8" selected>최근 8주</option>
+                                <option value="13">최근 13주 (1분기)</option>
+                                <option value="0">전체 누적</option>
+                            </select>
+                        </label>
+                        <label class="toggle-label compact">
+                            <input id="pngForceLightToggle" type="checkbox" checked />
+                            <span>밝은 배경 PNG 저장</span>
+                        </label>
+                    </div>
+                    <div class="report-controls-right">
+                        <button id="btnCopySummaryReport" class="btn btn-primary btn-sm" type="button">반별 요약 복사</button>
+                        <button id="btnCopyDetailReport" class="btn btn-outline btn-sm" type="button">전체 상세 복사</button>
+                        <button id="btnDownloadPng" class="btn btn-success btn-sm" type="button">PNG 저장</button>
+                    </div>
+                </div>
+
+                <!-- PNG 캡처 영역 -->
+                <div id="reportCaptureArea" class="capture-surface">
+                    <div class="report-banner">
+                        <div>
+                            <h2 id="reportTitle">중고등부 주일 출석 보고서</h2>
+                            <p id="reportSubtitle" class="muted"></p>
+                        </div>
+                        <div class="kpi-row">
+                            <div class="kpi-box kpi-site"><span>현장 출석</span><strong id="kpiSite">-</strong></div>
+                            <div class="kpi-box kpi-late"><span>지각 · 결석</span><strong id="kpiLateAbsent">-</strong>
+                            </div>
+                            <div class="kpi-box kpi-mem"><span>말씀 암송</span><strong id="kpiMem">-</strong></div>
+                            <div class="kpi-box kpi-chamvit"><span>참빛</span><strong id="kpiChamvit">-</strong></div>
+                        </div>
+                    </div>
+
+                    <!-- 8개 분반별 현황판 (반편성표 컬러 통일) -->
+                    <div class="report-board-section">
+                        <div class="section-head compact-head">
+                            <h3>분반별 출석 · 암송 · 참빛 현황</h3>
+                            <span id="reportBoardMeta" class="muted">중등 4반 · 고등 4반</span>
+                        </div>
+                        <div id="reportClassBoard" class="report-class-board"></div>
+                    </div>
+
+                    <!-- Chart.js 4종 차트 -->
+                    <div class="chart-grid">
+                        <div class="card chart-card">
+                            <h3>1. 당일 출석 상태 분포</h3>
+                            <div class="chart-wrap"><canvas id="chartStatusDonut"></canvas></div>
+                        </div>
+                        <div class="card chart-card">
+                            <h3>2. 부서별 출석 · 암송 · 참빛 비교</h3>
+                            <div class="chart-wrap"><canvas id="chartDivisionBar"></canvas></div>
+                        </div>
+                        <div class="card chart-card chart-wide">
+                            <h3>3. 주간 출석(중등·고등 누적) 및 암송·참빛 추이</h3>
+                            <div class="chart-wrap chart-wrap-tall"><canvas id="chartWeeklyTrend"></canvas></div>
+                        </div>
+                        <div class="card chart-card chart-wide">
+                            <h3>4. 당일 결석 사유 분포</h3>
+                            <div class="chart-wrap"><canvas id="chartReasonBar"></canvas></div>
+                        </div>
+                    </div>
+
+                    <!-- 분반별 명단 · 암송 · 참빛 · 결석 사유 카드 -->
+                    <div class="roster-report-grid" id="reportNameCards"></div>
+                </div>
+
+                <!-- 카톡 공유용 텍스트 미리보기 -->
+                <div class="card">
+                    <div class="section-head">
+                        <div>
+                            <h3>카카오톡 공유용 텍스트 미리보기</h3>
+                            <p class="muted">교사 단톡방에 바로 붙여넣기할 수 있는 형식입니다.</p>
+                        </div>
+                        <div class="segmented" id="reportPreviewModeGroup">
+                            <button type="button" class="seg-btn active" data-mode="summary">반별 요약</button>
+                            <button type="button" class="seg-btn" data-mode="detail">전체 상세</button>
+                        </div>
+                    </div>
+                    <pre id="reportTextPreview" class="report-pre"></pre>
+                </div>
+            </div>
+
+            <!-- 서브 패널 2: 개인별 누적 · 연말 시상 집계 -->
+            <div id="reportPanelPersonal" class="hidden">
+                <!-- 전 교사 공통: 현재 적용 중인 시상 기준 안내 배너 -->
+                <div id="awardConfigBanner" class="card award-criteria-banner">
+                    <div class="award-criteria-left">
+                        <span class="badge badge-ok">시상 적용 기준</span>
+                        <span id="awardConfigSummaryText">2027.01.03 ~ 2027.12.26 · 개근(결석 0 · 지각 2↓) · 정근(결석 3↓ · 지각
+                            미포함)</span>
+                    </div>
+                    <span id="awardConfigUpdatedBadge" class="muted"></span>
+                </div>
+
+                <!-- 마스터 전용: 집계 종료일 · 개근/정근 기준 조절 컨트롤 바 -->
+                <div id="masterAwardControlCard" class="card award-control-card master-only hidden">
+                    <div class="section-head compact-head">
+                        <div>
+                            <h3>마스터 전용 시상 기준 · 집계 종료일 설정</h3>
+                            <p class="muted">값을 바꾸면 아래 시상표가 즉시 미리보기 되며, [전체 교사 화면에 저장] 시 모든 교사 앱에 반영됩니다.</p>
+                        </div>
+                        <span class="badge badge-warn">MASTER ONLY</span>
+                    </div>
+
+                    <div class="award-control-grid">
+                        <label class="field">
+                            <span>집계 종료 기준일 (~까지)</span>
+                            <input id="cfgCutoffDate" type="date" value="2027-12-26" />
+                        </label>
+                        <label class="field">
+                            <span>개근 허용 지각 (결석 0회)</span>
+                            <input id="cfgPerfectMaxLate" type="number" min="0" max="20" value="2" />
+                        </label>
+                        <label class="field">
+                            <span>정근 허용 결석 (이하)</span>
+                            <input id="cfgRegularMaxAbsent" type="number" min="0" max="49" value="3" />
+                        </label>
+                        <label class="field">
+                            <span>정근 지각 반영 방식</span>
+                            <select id="cfgRegularLateMode">
+                                <option value="ignore">지각 미포함 (결석 횟수만)</option>
+                                <option value="add_to_absent">지각 포함 (결석+지각 합산)</option>
+                                <option value="convert">지각 환산 (N회 = 결석 1회)</option>
+                            </select>
+                        </label>
+                        <label id="cfgRegularLatePerAbsentWrap" class="field hidden">
+                            <span>결석 1회 환산 지각 수</span>
+                            <input id="cfgRegularLatePerAbsent" type="number" min="1" max="10" value="3" />
+                        </label>
+                    </div>
+
+                    <div class="award-control-actions">
+                        <button id="btnResetAwardConfigPreview" class="btn btn-outline btn-sm" type="button">저장된 기준
+                            복원</button>
+                        <button id="btnSaveAwardConfig" class="btn btn-primary btn-sm" type="button">전체 교사 화면에 기준
+                            저장</button>
+                    </div>
+                </div>
+
+                <!-- 기간 단위 · 정렬 · 내보내기 바 -->
+                <div class="card report-controls">
+                    <div class="report-controls-left">
+                        <div class="period-control-group">
+                            <span class="field-inline"><span>기간</span></span>
+                            <div class="segmented" id="personalPeriodUnitGroup" role="group" aria-label="기간 단위 선택">
+                                <button type="button" class="seg-btn active" data-unit="year">년</button>
+                                <button type="button" class="seg-btn" data-unit="quarter">분기</button>
+                                <button type="button" class="seg-btn" data-unit="month">월</button>
+                            </div>
+                            <label class="field-inline">
+                                <select id="personalPeriodValueSelect" aria-label="세부 기간 선택"></select>
+                            </label>
+                        </div>
+
+                        <label class="field-inline">
+                            <span>정렬</span>
+                            <select id="personalSortSelect">
+                                <option value="award_tier" selected>시상 등급순 (개근→정근)</option>
+                                <option value="site_desc">현장 출석 많은 순</option>
+                                <option value="ontime_desc">정시 출석 많은 순</option>
+                                <option value="mem_desc">말씀 암송 많은 순</option>
+                                <option value="chamvit_desc">참빛 많은 순</option>
+                                <option value="rate_desc">출석률 높은 순</option>
+                                <option value="class_asc">분반 · 학년순</option>
+                                <option value="name_asc">가나다순</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="report-controls-right">
+                        <button id="btnCopyPersonalStats" class="btn btn-primary btn-sm" type="button">시상 집계 복사</button>
+                        <button id="btnExportPersonalCsv" class="btn btn-success btn-sm" type="button">CSV 저장</button>
+                    </div>
+                </div>
+
+                <!-- 시상 하이라이트 4종 (출석 개근 · 출석 정근 · 최다 암송 · 최다 참빛) -->
+                <div id="personalAwardCards" class="award-grid-4"></div>
+
+                <!-- 개인별 상세 누적표 -->
+                <div class="card">
+                    <div class="section-head">
+                        <div>
+                            <h3>개인별 누적 출석 · 암송 · 참빛 현황</h3>
+                            <p id="personalSessionInfo" class="muted">2027.01.03~ 마감 정규예배 기준 · 중도 등록 학생은 등록일 이후 출석률 별도
+                                표기</p>
+                        </div>
+                        <span id="personalSessionCountBadge" class="badge badge-muted">기준 0회</span>
+                    </div>
+
+                    <div class="toolbar">
+                        <div class="segmented" id="personalDivisionFilter">
+                            <button type="button" class="seg-btn active" data-division="전체">전체</button>
+                            <button type="button" class="seg-btn" data-division="중등반">중등반</button>
+                            <button type="button" class="seg-btn" data-division="고등반">고등반</button>
+                        </div>
+                        <select id="personalClassFilter" class="select-compact" aria-label="분반 필터">
+                            <option value="전체">전체 분반</option>
+                        </select>
+                        <input id="personalSearchInput" class="search-input" type="search" placeholder="이름 또는 초성 검색" />
+                        <label class="toggle-label compact">
+                            <input id="personalShowInactiveToggle" type="checkbox" />
+                            <span>새친구·비활성 포함</span>
+                        </label>
+                    </div>
+
+                    <div id="personalStatsList" class="personal-stats-list"></div>
+                </div>
+            </div>
+        </section>
+
+        <!-- ===================== TAB 3: 마스터 관리 (학생·사유·교사코드) ===================== -->
+        <section id="tab-admin" class="tab-panel master-only">
+            <div class="subtab-bar" id="adminSubTabBar" role="tablist">
+                <button type="button" class="subtab-btn active" data-subtab="members">
+                    학생 명단 <span id="adminMemberCountBadge" class="badge badge-muted">0</span>
+                </button>
+                <button type="button" class="subtab-btn" data-subtab="reasons">
+                    결석 사유 <span id="adminReasonCountBadge" class="badge badge-muted">0</span>
+                </button>
+                <button type="button" class="subtab-btn" data-subtab="teachers">
+                    교사 · 코드 <span id="adminTeacherCountBadge" class="badge badge-muted">0</span>
+                </button>
+            </div>
+
+            <!-- 서브 패널 1: 학생 명단 관리 -->
+            <div id="adminPanelMembers" class="card">
+                <div class="section-head">
+                    <div>
+                        <h3>중고등부 학생 명단 관리 (Members)</h3>
+                        <p class="muted">과거 기록 보존을 위해 삭제 대신 <strong>숨김(비활성)</strong> 전환을 권장합니다. 새친구는 상태를
+                            <strong>활동</strong>으로 바꾸면 정식 학생으로 편입됩니다.
+                        </p>
+                    </div>
+                    <button id="btnNewMember" class="btn btn-primary btn-sm" type="button">+ 학생 추가</button>
+                </div>
+
+                <div class="toolbar">
+                    <div class="segmented" id="adminMemberFilter">
+                        <button type="button" class="seg-btn active" data-filter="전체">전체</button>
+                        <button type="button" class="seg-btn" data-filter="중등반">중등반</button>
+                        <button type="button" class="seg-btn" data-filter="고등반">고등반</button>
+                        <button type="button" class="seg-btn" data-filter="게스트">새친구</button>
+                        <button type="button" class="seg-btn" data-filter="비활성">비활성</button>
+                    </div>
+                    <select id="adminClassFilter" class="select-compact" aria-label="관리 분반 필터">
+                        <option value="전체">전체 분반</option>
+                    </select>
+                    <input id="adminMemberSearch" class="search-input" type="search" placeholder="학생 이름 또는 초성 검색" />
+                </div>
+
+                <div class="table-wrap">
+                    <table class="data-table responsive-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>이름</th>
+                                <th>분반</th>
+                                <th>학년</th>
+                                <th>상태</th>
+                                <th>등록일</th>
+                                <th>활성</th>
+                                <th>관리</th>
+                            </tr>
+                        </thead>
+                        <tbody id="adminMembersBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- 서브 패널 2: 결석 사유 관리 -->
+            <div id="adminPanelReasons" class="card hidden">
+                <div class="section-head">
+                    <div>
+                        <h3>결석 사유 관리 (Reasons)</h3>
+                        <p class="muted">코드 수정 없이 결석 사유 추가·명칭 변경·차트 색상 변경이 즉시 반영됩니다.</p>
+                    </div>
+                    <button id="btnNewReason" class="btn btn-primary btn-sm" type="button">+ 사유 추가</button>
+                </div>
+
+                <div class="table-wrap">
+                    <table class="data-table responsive-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>사유명</th>
+                                <th>색상</th>
+                                <th>순서</th>
+                                <th>활성</th>
+                                <th>관리</th>
+                            </tr>
+                        </thead>
+                        <tbody id="adminReasonsBody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- 서브 패널 3: 교사 · 고유 코드 관리 -->
+            <div id="adminPanelTeachers" class="card hidden">
+                <div class="section-head">
+                    <div>
+                        <h3>교사 권한 · 고유 코드 관리 (Teachers)</h3>
+                        <p class="muted">고유 코드는 중복될 수 없으며, 활성 마스터 관리자(MASTER_ADMIN)는 최소 1명 이상 유지됩니다.</p>
+                    </div>
+                    <button id="btnNewTeacher" class="btn btn-primary btn-sm" type="button">+ 교사/코드 추가</button>
+                </div>
+
+                <div class="table-wrap">
+                    <table class="data-table responsive-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>이름 · 직책</th>
+                                <th>권한</th>
+                                <th>담당 분반</th>
+                                <th>고유 코드</th>
+                                <th>활성</th>
+                                <th>관리</th>
+                            </tr>
+                        </thead>
+                        <tbody id="adminTeachersBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- ===================== 모달 1: 초간단 교사 고유 코드 로그인 ===================== -->
+    <div id="authModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2>중고등부 교사 인증</h2>
+                <button id="btnCloseAuthModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+            <p class="muted">배부받은 <strong>교사 고유 코드</strong>를 입력하세요. 분반 교사는 담당 반으로, 열람 교사는 리포트 화면으로 자동 연결됩니다.</p>
+
+            <form id="authForm" class="stack">
+                <label class="field">
+                    <span>교사 고유 코드</span>
+                    <div class="password-row">
+                        <input id="inputAccessCode" type="password" autocomplete="off" required
+                            placeholder="고유 코드 입력" />
+                        <button id="btnToggleCodeVis" class="btn btn-outline btn-sm" type="button">보기</button>
+                    </div>
+                </label>
+
+                <div class="section-head" style="margin-bottom:0; align-items:center;">
+                    <label class="toggle-label">
+                        <input id="chkRememberCode" type="checkbox" checked />
+                        <span>이 기기에 코드 유지 (공용 PC는 해제)</span>
+                    </label>
+                    <button id="btnClearSavedCode" class="btn btn-danger-outline btn-sm" type="button">코드 삭제</button>
+                </div>
+
+                <!-- 일반 교사 오조작 방지를 위한 접이식 서버 설정 -->
+                <details id="advancedServerDetails" class="advanced-details">
+                    <summary>고급 서버 설정 (최초 세팅·관리자용)</summary>
+                    <div class="stack" style="margin-top:10px;">
+                        <label class="field">
+                            <span>Apps Script 웹 앱 URL (/exec)</span>
+                            <input id="inputGasUrl" type="url"
+                                placeholder="https://script.google.com/macros/s/.../exec" />
+                        </label>
+                        <div style="display:flex; justify-content:flex-end;">
+                            <button id="btnTestPing" class="btn btn-outline btn-sm" type="button">서버 연결 테스트</button>
+                        </div>
+                    </div>
+                </details>
+
+                <div class="modal-actions">
+                    <button id="btnAuthSubmit" class="btn btn-primary" type="submit" style="width:100%;">접속하기</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ===================== 모달 2: 주간 최종 마감 확인 (마스터 전용·이중 잠금) ===================== -->
+    <div id="finalizeModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2>이번 주 중고등부 최종 마감</h2>
+                <button id="btnCloseFinalizeModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+
+            <div id="finalizeSummaryText" class="finalize-summary-box"></div>
+            <div id="finalizeClassProgressBox" class="finalize-class-box"></div>
+
+            <!-- 미입력 분반 존재 시 경고 및 이중 잠금 -->
+            <div id="finalizeWarningBanner" class="reset-warning-box hidden">
+                <strong>미입력 분반 확인 필요</strong>
+                <p id="finalizeWarningText" class="muted" style="margin-top:4px;"></p>
+                <label class="toggle-label" style="margin-top:8px;">
+                    <input id="finalizePendingConfirmChk" type="checkbox" />
+                    <span>미입력 분반이 있음을 확인했으며 최종 마감을 진행합니다.</span>
+                </label>
+            </div>
+
+            <p id="finalizeUnmarkedInfo" class="muted"></p>
+
+            <label class="toggle-label finalize-option">
+                <input id="finalizeAutoMarkNoContact" type="checkbox" checked />
+                <span>미체크 활동 학생을 일괄 <strong>결석(연락X)</strong>으로 자동 확정</span>
+            </label>
+            <p class="muted">마감 후 수정이 필요하면 다시 저장하고 재마감해도 해당 주일 행만 덮어쓰기 됩니다.</p>
+
+            <div class="modal-actions">
+                <button id="btnCancelFinalize" class="btn btn-outline" type="button">취소</button>
+                <button id="btnConfirmFinalize" class="btn btn-success" type="button">최종 마감 및 보고서 생성</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== 모달 3: 선택한 날짜 기록 초기화 (마스터 전용) ===================== -->
+    <div id="resetModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2>선택한 날짜 기록 초기화</h2>
+                <button id="btnCloseResetModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+            <div id="resetSummaryBox" class="reset-warning-box"></div>
+            <p class="muted">
+                이 날짜의 출석 로그·주간 마감 보고서·일정 정보와 로컬 임시 저장만 삭제됩니다.<br />
+                <strong>다른 날짜의 기록과 학생 명단·교사 코드·사유 목록은 유지됩니다.</strong>
+            </p>
+            <label class="toggle-label finalize-option">
+                <input id="resetConfirmCheckbox" type="checkbox" />
+                <span id="resetConfirmLabel">해당 날짜 기록을 삭제하는 것을 확인했습니다.</span>
+            </label>
+            <div class="modal-actions">
+                <button id="btnCancelReset" class="btn btn-outline" type="button">취소</button>
+                <button id="btnConfirmReset" class="btn btn-danger" type="button" disabled>이 날짜 초기화</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== 모달 4: 결석 사유 및 특이사항 메모 ===================== -->
+    <div id="reasonModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2 id="reasonModalTitle">결석 사유 · 메모</h2>
+                <button id="btnCloseReasonModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+            <p class="muted">결석 사유를 고르거나 특이사항 메모를 남길 수 있습니다. <strong>출석·지각</strong> 상태에서도 세부 메모는 그대로 보존됩니다.</p>
+            <div id="reasonChipGrid" class="chip-grid"></div>
+            <label class="field">
+                <span>세부 메모 (선택 — 예: 영어학원 보강, 감기 몸살, 조퇴)</span>
+                <input id="reasonDetailInput" type="text" placeholder="보고서 괄호 안에 표시될 세부 내용" />
+            </label>
+            <div class="modal-actions">
+                <button id="btnClearReason" class="btn btn-outline" type="button">비우기</button>
+                <button id="btnApplyReason" class="btn btn-primary" type="button">적용</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== 모달 5: 학생 추가/수정 · 새친구 추가 ===================== -->
+    <div id="memberModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2 id="memberModalTitle">학생 추가</h2>
+                <button id="btnCloseMemberModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+            <form id="memberForm" class="stack">
+                <input id="mfMemberId" type="hidden" />
+                <input id="mfMode" type="hidden" value="admin" />
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>이름 *</span>
+                        <input id="mfName" type="text" required placeholder="홍길동" />
+                    </label>
+                    <label class="field">
+                        <span>학년 (선택)</span>
+                        <input id="mfGrade" type="text" placeholder="예: 중1, 고2" />
+                    </label>
+                </div>
+
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>분반 *</span>
+                        <select id="mfClassId" required>
+                            <option value="M-B1">중등 형제1반</option>
+                            <option value="M-B2">중등 형제2반</option>
+                            <option value="M-S1">중등 자매1반</option>
+                            <option value="M-S2">중등 자매2반</option>
+                            <option value="H-B1">고등 형제1반</option>
+                            <option value="H-B2">고등 형제2반</option>
+                            <option value="H-S1">고등 자매1반</option>
+                            <option value="H-S2">고등 자매2반</option>
+                        </select>
+                    </label>
+                    <label id="mfStatusFieldWrap" class="field">
+                        <span>소속 상태 *</span>
+                        <select id="mfGroupStatus">
+                            <option value="활동">활동 (정식 학생)</option>
+                            <option value="게스트">게스트 (새친구)</option>
+                            <option value="휴회">휴회</option>
+                            <option value="전출">전출</option>
+                            <option value="졸업">졸업</option>
+                        </select>
+                    </label>
+                </div>
+
+                <div id="mfAdminExtraWrap" class="form-grid-2">
+                    <label class="field">
+                        <span>등록일 (중도등록 기준일)</span>
+                        <input id="mfJoinedAt" type="date" value="2027-01-03" />
+                    </label>
+                    <label class="field">
+                        <span>정렬 순서 (비우면 자동)</span>
+                        <input id="mfSortOrder" type="number" placeholder="예: 530" />
+                    </label>
+                </div>
+
+                <label id="mfActiveWrap" class="toggle-label">
+                    <input id="mfActive" type="checkbox" checked />
+                    <span>활성 (출석 체크 목록 표시)</span>
+                </label>
+
+                <div class="modal-actions">
+                    <button id="btnCancelMember" class="btn btn-outline" type="button">취소</button>
+                    <button class="btn btn-primary" type="submit">저장</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ===================== 모달 6: 결석 사유 추가/수정 (마스터 전용) ===================== -->
+    <div id="editReasonModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2 id="editReasonModalTitle">결석 사유 추가</h2>
+                <button id="btnCloseEditReasonModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+            <form id="editReasonForm" class="stack">
+                <input id="rfReasonId" type="hidden" />
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>사유명 *</span>
+                        <input id="rfLabel" type="text" required placeholder="예: 학교행사" />
+                    </label>
+                    <label class="field">
+                        <span>차트·배지 색상</span>
+                        <input id="rfColorHex" type="color" value="#6366F1" />
+                    </label>
+                </div>
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>표시 순서 (비우면 자동)</span>
+                        <input id="rfSortOrder" type="number" placeholder="예: 6" />
+                    </label>
+                    <label class="toggle-label align-end">
+                        <input id="rfActive" type="checkbox" checked />
+                        <span>활성 (사유 선택창 표시)</span>
+                    </label>
+                </div>
+                <div class="modal-actions">
+                    <button id="btnCancelEditReason" class="btn btn-outline" type="button">취소</button>
+                    <button class="btn btn-primary" type="submit">저장</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- ===================== 모달 7: 교사 · 고유 코드 추가/수정 (마스터 전용) ===================== -->
+    <div id="editTeacherModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card">
+            <div class="section-head">
+                <h2 id="editTeacherModalTitle">교사 · 코드 추가</h2>
+                <button id="btnCloseEditTeacherModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+            <form id="editTeacherForm" class="stack">
+                <input id="tfTeacherId" type="hidden" />
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>이름 *</span>
+                        <input id="tfName" type="text" required placeholder="예: 홍길동" />
+                    </label>
+                    <label class="field">
+                        <span>직책 · 설명</span>
+                        <input id="tfTitle" type="text" placeholder="예: 중등 형제1반 교사" />
+                    </label>
+                </div>
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>권한 *</span>
+                        <select id="tfRole">
+                            <option value="CLASS_TEACHER">분반 교사 (담당 반 체크)</option>
+                            <option value="VIEWER">열람 전용 (리포트만)</option>
+                            <option value="MASTER_ADMIN">마스터 관리자 (전체)</option>
+                        </select>
+                    </label>
+                    <label id="tfClassFieldWrap" class="field">
+                        <span>담당 분반</span>
+                        <select id="tfAssignedClassId">
+                            <option value="">(없음 — 열람 전용)</option>
+                            <option value="M-B1">중등 형제1반</option>
+                            <option value="M-B2">중등 형제2반</option>
+                            <option value="M-S1">중등 자매1반</option>
+                            <option value="M-S2">중등 자매2반</option>
+                            <option value="H-B1">고등 형제1반</option>
+                            <option value="H-B2">고등 형제2반</option>
+                            <option value="H-S1">고등 자매1반</option>
+                            <option value="H-S2">고등 자매2반</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="form-grid-2">
+                    <label class="field">
+                        <span>고유 코드 (4자리 이상) *</span>
+                        <input id="tfAccessCode" type="text" minlength="4" required placeholder="예: HB1-7392" />
+                    </label>
+                    <label class="toggle-label align-end">
+                        <input id="tfActive" type="checkbox" checked />
+                        <span>활성 계정</span>
+                    </label>
+                </div>
+                <div class="modal-actions">
+                    <button id="btnCancelEditTeacher" class="btn btn-outline" type="button">취소</button>
+                    <button class="btn btn-primary" type="submit">저장</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 로딩 오버레이 & 토스트 -->
+    <div id="loadingOverlay" class="loading-overlay hidden">
+        <div class="spinner"></div>
+        <span id="loadingText">구글 시트 동기화 중...</span>
+    </div>
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <script type="module" src="./js/app.js?v=1.0.0"></script>
+</body>
+
+</html>
