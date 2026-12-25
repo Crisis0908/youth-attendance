@@ -2665,3 +2665,91 @@ h4 {
         min-width: 48px;
     }
 }
+
+/* ============================================================================
+ * 12. 모바일 드롭박스 가로 밀림 차단 · 리포트 서브 탭 1줄 고정 (v1.0.3)
+ * ========================================================================== */
+body {
+    overflow-x: clip;
+}
+
+@media (max-width: 680px) {
+    .subtab-bar {
+        display: flex;
+        width: 100%;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 4px;
+        padding: 4px;
+    }
+}
+
+.card,
+.report-controls,
+.report-controls-left,
+.report-controls-right {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.field-inline {
+    max-width: 100%;
+    min-width: 0;
+}
+
+.field-inline select {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+@media (max-width: 680px) {
+
+    /* 리포트·관리 서브 탭 모바일 1줄 고정 */
+    .subtab-bar {
+        display: flex;
+        width: 100%;
+        flex-wrap: nowrap;
+        gap: 4px;
+        padding: 4px;
+    }
+
+    .subtab-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+        min-width: 0;
+        padding: 8px 6px;
+        font-size: 0.81rem;
+        gap: 4px;
+    }
+
+    /* 조회 주일 등 긴 <option> 드롭박스가 카드 밖으로 튀어나가지 않게 고정 */
+    .report-controls-left>label.field-inline {
+        width: 100%;
+    }
+
+    .report-controls-left>label.field-inline select {
+        flex: 1 1 0%;
+        width: 0;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .period-control-group {
+        width: 100%;
+        max-width: 100%;
+    }
+
+    .period-control-group label.field-inline {
+        flex: 1 1 140px;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .period-control-group label.field-inline select {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+}
