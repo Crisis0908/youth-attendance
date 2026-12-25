@@ -1,5 +1,5 @@
 /**
- * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 출결표(B) · 연말 시상 · 개인 타임라인(A) (v1.0.2)
+ * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 5탭 추이 · 출결표(B) · 연말 시상 · 개인 타임라인(A) (v1.0.4)
  */
 import {
     CONFIG,
@@ -38,8 +38,9 @@ let historyModalFilter = 'all'; // 'all' | 'issues'
 let historyModalIncludeBreak = false;
 let historyModalFocusDate = '';
 
-function ensureV102State() {
-    if (!state.matrixMetric) state.matrixMetric = 'attendance'; // 'attendance' | 'memorization' | 'chamvit'
+function ensureViewState() {
+    if (!state.trendTab) state.trendTab = 'all'; // 'all' | 'middle' | 'high' | 'mem' | 'chamvit'
+    if (!state.matrixMetric) state.matrixMetric = 'attendance';
     if (!state.matrixRange) state.matrixRange = 'recent_8';
     if (!state.matrixDivision) state.matrixDivision = '전체';
     if (!state.matrixClassId) state.matrixClassId = '전체';
@@ -93,7 +94,6 @@ function buildCompactLogIndex() {
         byMember[mid][sid] = { status, mem, chamvit, reasonLabel, reasonDetail };
     });
 
-    // 현재 열어 둔 날짜(state.date)의 최신 상세 로그가 있으면 사유·메모까지 우선 반영
     Object.values(state.logsMap || {}).forEach((log) => {
         if (!log || !log.session_id || !log.member_id || !log.attendance_status) return;
         const sid = String(log.session_id);
@@ -119,7 +119,6 @@ function getRealizedSessions({ includeNonRegular = false, cutoffDate = null } = 
         if (s && s.session_id) sesMap[s.session_id] = s;
     });
 
-    // 로그에는 있는데 Sessions 배열에 누락된 날짜도 안전하게 보완
     loggedSessionIds.forEach((sid) => {
         if (!sesMap[sid]) {
             sesMap[sid] = {
@@ -163,10 +162,8 @@ function computeRecentAbsentStreak(member, regularSessionsAsc, logByMember) {
         } else if (log && (log.status === '출석' || log.status === '지각')) {
             break;
         } else if (s.finalized_at) {
-            // 마감 완료된 정규 예배에 기록이 없으면 결석으로 간주
             streak++;
         } else {
-            // 아직 미마감 주일에서 미체크 상태면 오판 방지를 위해 건너뜀
             continue;
         }
     }
@@ -174,7 +171,7 @@ function computeRecentAbsentStreak(member, regularSessionsAsc, logByMember) {
 }
 
 /* ============================================================================
- * Chart.js 팔레트 & 수치 라벨 플러그인 (하단 X축 라벨 겹침 방지 포함)
+ * Chart.js 팔레트 & 수치 라벨 플러그인 (v1.0.4: 좌우 분산 + 단일 탭 단위 표기)
  * ========================================================================== */
 function getChartPalette(forceTheme) {
     const theme = forceTheme || (document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
@@ -201,7 +198,7 @@ function drawRoundedPill(ctx, cx, cy, text, bgColor, borderColor, textColor) {
     const metrics = ctx.measureText(text);
     const padX = 5;
     const w = Math.max(20, metrics.width + padX * 2);
-    const h = 16;
+    const h = 17;
     const x = cx - w / 2;
     const y = cy - h / 2;
     const r = 6;
@@ -220,7 +217,7 @@ function drawRoundedPill(ctx, cx, cy, text, bgColor, borderColor, textColor) {
 
     ctx.fillStyle = bgColor;
     ctx.fill();
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = 1.3;
     ctx.strokeStyle = borderColor;
     ctx.stroke();
 
@@ -237,6 +234,8 @@ const valueLabelPlugin = {
         const textColor = pluginOptions?.textColor || '#0f172a';
         const mutedColor = pluginOptions?.mutedColor || '#64748b';
         const surfaceBg = pluginOptions?.surfaceBg || '#ffffff';
+        const unitSuffix = pluginOptions?.unitSuffix || '';
+        const showZero = Boolean(pluginOptions?.showZero);
         const chartType = chart.config.type;
 
         ctx.save();
@@ -296,7 +295,7 @@ const valueLabelPlugin = {
 
             meta.data.forEach((el, i) => {
                 const val = Number(ds.data[i]) || 0;
-                if (val <= 0) return;
+                if (val <= 0 && !showZero) return;
 
                 if (dsType === 'line') {
                     if (!lineLabelsByIdx[i]) lineLabelsByIdx[i] = [];
@@ -311,6 +310,7 @@ const valueLabelPlugin = {
                 }
 
                 if (isStackedBar && ds.stack === 'att') {
+                    if (val <= 0) return;
                     stackedTotals[i] = (stackedTotals[i] || 0) + val;
                     stackedTopY[i] = stackedTopY[i] === undefined ? el.y : Math.min(stackedTopY[i], el.y);
                     const barHeight = Math.abs(el.base - el.y);
@@ -322,7 +322,7 @@ const valueLabelPlugin = {
                 } else {
                     ctx.font = '700 11px -apple-system, BlinkMacSystemFont, "Pretendard", sans-serif';
                     ctx.fillStyle = textColor;
-                    ctx.fillText(String(val), el.x, el.y - 9);
+                    ctx.fillText(`${val}${unitSuffix}`, el.x, el.y - 10);
                 }
             });
         });
@@ -342,11 +342,29 @@ const valueLabelPlugin = {
             });
         }
 
-        const minY = chartArea ? chartArea.top + 10 : 12;
+        const minX = chartArea ? chartArea.left + 16 : 20;
+        const maxX = chartArea ? chartArea.right - 16 : 300;
+        const minY = chartArea ? chartArea.top + 11 : 12;
         const maxY = chartArea ? chartArea.bottom - 11 : 220;
 
         Object.values(lineLabelsByIdx).forEach((items) => {
             items.sort((a, b) => a.y - b.y);
+
+            // 2개 추이선(암송·참빛)이 세로로 가까울 때는 좌우로 분산 배치해 겹침 방지
+            if (items.length === 2 && Math.abs(items[0].y - items[1].y) < 26) {
+                const offsets = [-15, 15];
+                items.forEach((item, idx) => {
+                    const cx = Math.max(minX, Math.min(maxX, item.x + offsets[idx]));
+                    let cy = item.y - 14;
+                    if (totalLabelY[item.i] !== undefined && Math.abs(cy - totalLabelY[item.i]) < 16) {
+                        cy = item.y + 14;
+                    }
+                    cy = Math.max(minY, Math.min(maxY, cy));
+                    drawRoundedPill(ctx, cx, cy, `${item.val}${unitSuffix}`, surfaceBg, item.color, item.color);
+                });
+                return;
+            }
+
             const placedY = [];
             items.forEach((item, idx) => {
                 let cy = idx === 0 ? item.y - 14 : item.y + 14;
@@ -357,13 +375,13 @@ const valueLabelPlugin = {
                     cy = Math.max(minY, item.y - 14);
                 }
                 placedY.forEach((py) => {
-                    if (Math.abs(cy - py) < 17) {
-                        cy = (py + 18 <= maxY) ? py + 18 : Math.max(minY, py - 18);
+                    if (Math.abs(cy - py) < 18) {
+                        cy = (py + 19 <= maxY) ? py + 19 : Math.max(minY, py - 19);
                     }
                 });
                 cy = Math.max(minY, Math.min(maxY, cy));
                 placedY.push(cy);
-                drawRoundedPill(ctx, item.x, cy, String(item.val), surfaceBg, item.color, item.color);
+                drawRoundedPill(ctx, item.x, cy, `${item.val}${unitSuffix}`, surfaceBg, item.color, item.color);
             });
         });
 
@@ -376,7 +394,7 @@ const valueLabelPlugin = {
  * ========================================================================== */
 export function initReportView(handlers) {
     callbacks = handlers || {};
-    ensureV102State();
+    ensureViewState();
 
     // 서브 탭 전환 (주간 / 출결표 / 개인별 누적)
     document.getElementById('reportSubTabBar')?.addEventListener('click', (e) => {
@@ -395,6 +413,14 @@ export function initReportView(handlers) {
 
     document.getElementById('trendRangeSelect')?.addEventListener('change', (e) => {
         state.trendRange = Number(e.target.value) || 0;
+        renderTrendChart();
+    });
+
+    // 3번 차트 전용 5탭 범례 전환 (전체 / 중등반 출석 / 고등반 출석 / 암송 / 참빛)
+    document.getElementById('trendTabBar')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.trend-tab-btn');
+        if (!btn) return;
+        state.trendTab = btn.dataset.trendTab || 'all';
         renderTrendChart();
     });
 
@@ -470,7 +496,6 @@ export function initReportView(handlers) {
 
     document.getElementById('btnExportMatrixCsv')?.addEventListener('click', exportMatrixCsv);
 
-    // 출결표 이름/셀 클릭 → 개인 타임라인 모달 (아이디어 A 연계)
     document.getElementById('matrixTableContainer')?.addEventListener('click', (e) => {
         const cellBtn = e.target.closest('.mx-cell-btn');
         if (cellBtn) {
@@ -571,7 +596,6 @@ export function initReportView(handlers) {
     document.getElementById('btnCopyPersonalStats')?.addEventListener('click', copyPersonalStatsText);
     document.getElementById('btnExportPersonalCsv')?.addEventListener('click', exportPersonalStatsCsv);
 
-    // 개인별 누적 행 클릭 → 개인 출결 타임라인 모달 (아이디어 A)
     document.getElementById('personalStatsList')?.addEventListener('click', (e) => {
         const row = e.target.closest('.pstat-row[data-member-id]');
         if (!row) return;
@@ -605,7 +629,7 @@ export function initReportView(handlers) {
  * 메인 렌더 진입점
  * ========================================================================== */
 export function renderReportView(opts = {}) {
-    ensureV102State();
+    ensureViewState();
     const activeSub = state.reportSubTab || 'weekly';
 
     document.querySelectorAll('#reportSubTabBar .subtab-btn').forEach((btn) => {
@@ -828,7 +852,7 @@ function renderPreviewBox() {
 }
 
 /* ============================================================================
- * 4종 Chart.js 렌더링
+ * 4종 Chart.js 렌더링 (v1.0.4: 9×9px 1줄 범례 + 3번 차트 5탭 전환)
  * ========================================================================== */
 function renderAllCharts(r, opts = {}) {
     if (!r || typeof window.Chart === 'undefined') return;
@@ -869,7 +893,16 @@ function renderStatusDonut(r, opts = {}) {
             cutout: '58%',
             animation: opts.noAnim ? false : { duration: 220 },
             plugins: {
-                legend: { position: 'bottom', labels: { color: pal.text, padding: 14 } },
+                legend: {
+                    position: 'bottom',
+                    labels: {
+                        color: pal.text,
+                        boxWidth: 9,
+                        boxHeight: 9,
+                        padding: 10,
+                        font: { size: 11, weight: '600' }
+                    }
+                },
                 valueLabelPlugin: {
                     textColor: pal.text,
                     mutedColor: pal.muted,
@@ -932,7 +965,17 @@ function renderDivisionBar(r, opts = {}) {
                 }
             },
             plugins: {
-                legend: { position: 'bottom', labels: { color: pal.text, padding: 12 } },
+                // 9×9px 정사각 색상 아이콘 + 8px 간격으로 모바일 1줄 유지
+                legend: {
+                    position: 'bottom',
+                    labels: {
+                        color: pal.text,
+                        boxWidth: 9,
+                        boxHeight: 9,
+                        padding: 8,
+                        font: { size: 11, weight: '600' }
+                    }
+                },
                 valueLabelPlugin: { textColor: pal.text, surfaceBg: pal.surfaceBg }
             }
         }
@@ -940,6 +983,16 @@ function renderDivisionBar(r, opts = {}) {
 }
 
 function renderTrendChart(opts = {}) {
+    ensureViewState();
+    const activeTab = state.trendTab || 'all';
+
+    // 하단 5탭 범례 바 활성 상태 동기화
+    document.querySelectorAll('#trendTabBar .trend-tab-btn').forEach((btn) => {
+        const isAct = btn.dataset.trendTab === activeTab;
+        btn.classList.toggle('active', isAct);
+        btn.setAttribute('aria-selected', String(isAct));
+    });
+
     destroyChart('trend');
     const ctx = document.getElementById('chartWeeklyTrend');
     if (!ctx) return;
@@ -956,71 +1009,146 @@ function renderTrendChart(opts = {}) {
         return `${md}(${dayKo})${s.count_in_rate ? '' : `·${s.session_type}`}`;
     });
 
-    const maxVal = Math.max(
-        ...list.map((s) => Math.max((s.middle_cnt || 0) + (s.high_cnt || 0), s.memorization_cnt || 0, s.chamvit_cnt || 0)),
-        1
-    );
+    let chartType = 'bar';
+    let datasets = [];
+    let isStacked = false;
+    let maxVal = 1;
+    let pluginCfg = {
+        textColor: pal.text,
+        surfaceBg: pal.surfaceBg,
+        showStackTotal: false,
+        unitSuffix: '명',
+        showZero: true
+    };
+
+    if (activeTab === 'middle') {
+        const vals = list.map((s) => s.middle_cnt || 0);
+        maxVal = Math.max(...vals, 1);
+        datasets = [{
+            label: '중등반 출석',
+            data: vals,
+            backgroundColor: '#f59e0b',
+            maxBarThickness: 48,
+            borderRadius: 6
+        }];
+    } else if (activeTab === 'high') {
+        const vals = list.map((s) => s.high_cnt || 0);
+        maxVal = Math.max(...vals, 1);
+        datasets = [{
+            label: '고등반 출석',
+            data: vals,
+            backgroundColor: '#10b981',
+            maxBarThickness: 48,
+            borderRadius: 6
+        }];
+    } else if (activeTab === 'mem') {
+        chartType = 'line';
+        const vals = list.map((s) => s.memorization_cnt || 0);
+        maxVal = Math.max(...vals, 1);
+        datasets = [{
+            label: '암송',
+            data: vals,
+            borderColor: '#7c3aed',
+            backgroundColor: 'rgba(124, 58, 237, 0.14)',
+            fill: true,
+            borderWidth: 2.6,
+            tension: 0.25,
+            pointRadius: 5,
+            pointBackgroundColor: '#7c3aed'
+        }];
+    } else if (activeTab === 'chamvit') {
+        chartType = 'line';
+        const vals = list.map((s) => s.chamvit_cnt || 0);
+        maxVal = Math.max(...vals, 1);
+        datasets = [{
+            label: '참빛',
+            data: vals,
+            borderColor: '#ea580c',
+            backgroundColor: 'rgba(234, 88, 12, 0.14)',
+            fill: true,
+            borderWidth: 2.6,
+            tension: 0.25,
+            pointRadius: 5,
+            pointBackgroundColor: '#ea580c'
+        }];
+    } else {
+        // 'all': 전체 통합 (중등+고등 누적 막대 + 암송/참빛 추이선)
+        isStacked = true;
+        maxVal = Math.max(
+            ...list.map((s) => Math.max((s.middle_cnt || 0) + (s.high_cnt || 0), s.memorization_cnt || 0, s.chamvit_cnt || 0)),
+            1
+        );
+        datasets = [
+            {
+                label: '중등반 출석',
+                data: list.map((s) => s.middle_cnt || 0),
+                backgroundColor: '#f59e0b',
+                stack: 'att',
+                order: 3,
+                maxBarThickness: 48,
+                borderRadius: 4
+            },
+            {
+                label: '고등반 출석',
+                data: list.map((s) => s.high_cnt || 0),
+                backgroundColor: '#10b981',
+                stack: 'att',
+                order: 3,
+                maxBarThickness: 48,
+                borderRadius: 4
+            },
+            {
+                type: 'line',
+                label: '암송',
+                data: list.map((s) => s.memorization_cnt || 0),
+                borderColor: '#7c3aed',
+                backgroundColor: '#7c3aed',
+                borderWidth: 2.4,
+                tension: 0.25,
+                pointRadius: 4,
+                stack: 'mem',
+                order: 2
+            },
+            {
+                type: 'line',
+                label: '참빛',
+                data: list.map((s) => s.chamvit_cnt || 0),
+                borderColor: '#ea580c',
+                backgroundColor: '#ea580c',
+                borderWidth: 2.4,
+                tension: 0.25,
+                pointRadius: 4,
+                stack: 'chamvit',
+                order: 1
+            }
+        ];
+        pluginCfg = {
+            textColor: pal.text,
+            surfaceBg: pal.surfaceBg,
+            showStackTotal: true,
+            unitSuffix: '',
+            showZero: false
+        };
+    }
+
     const suggestedMax = Math.ceil(maxVal * 1.28) + 1;
 
     charts.trend = new window.Chart(ctx, {
-        type: 'bar',
+        type: chartType,
         plugins: [valueLabelPlugin],
         data: {
             labels,
-            datasets: [
-                {
-                    label: '중등반 출석',
-                    data: list.map((s) => s.middle_cnt || 0),
-                    backgroundColor: '#f59e0b',
-                    stack: 'att',
-                    order: 3,
-                    maxBarThickness: 48,
-                    borderRadius: 4
-                },
-                {
-                    label: '고등반 출석',
-                    data: list.map((s) => s.high_cnt || 0),
-                    backgroundColor: '#10b981',
-                    stack: 'att',
-                    order: 3,
-                    maxBarThickness: 48,
-                    borderRadius: 4
-                },
-                {
-                    type: 'line',
-                    label: '암송',
-                    data: list.map((s) => s.memorization_cnt || 0),
-                    borderColor: '#7c3aed',
-                    backgroundColor: '#7c3aed',
-                    borderWidth: 2.4,
-                    tension: 0.25,
-                    pointRadius: 4,
-                    stack: 'mem',
-                    order: 2
-                },
-                {
-                    type: 'line',
-                    label: '참빛',
-                    data: list.map((s) => s.chamvit_cnt || 0),
-                    borderColor: '#ea580c',
-                    backgroundColor: '#ea580c',
-                    borderWidth: 2.4,
-                    tension: 0.25,
-                    pointRadius: 4,
-                    stack: 'chamvit',
-                    order: 1
-                }
-            ]
+            datasets
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
             animation: opts.noAnim ? false : { duration: 220 },
-            layout: { padding: { top: 26, bottom: 4 } },
+            layout: { padding: { top: 26, bottom: 4, left: 6, right: 6 } },
             scales: {
-                x: { stacked: true, ticks: { color: pal.text }, grid: { display: false } },
+                x: { stacked: isStacked, ticks: { color: pal.text }, grid: { display: false } },
                 y: {
-                    stacked: true,
+                    stacked: isStacked,
                     beginAtZero: true,
                     suggestedMax,
                     ticks: { precision: 0, color: pal.muted },
@@ -1028,12 +1156,9 @@ function renderTrendChart(opts = {}) {
                 }
             },
             plugins: {
-                legend: { position: 'bottom', labels: { color: pal.text, padding: 12 } },
-                valueLabelPlugin: {
-                    textColor: pal.text,
-                    surfaceBg: pal.surfaceBg,
-                    showStackTotal: true
-                }
+                // 3번 차트 기본 범례는 숨기고 하단 #trendTabBar 5탭이 범례 역할 수행
+                legend: { display: false },
+                valueLabelPlugin: pluginCfg
             }
         }
     });
@@ -1176,7 +1301,7 @@ function renderMatrixLegend(metric) {
 }
 
 function renderMatrixView() {
-    ensureV102State();
+    ensureViewState();
     const rangeLabel = renderMatrixRangeSelect();
     renderMatrixFilters();
 
@@ -1207,7 +1332,6 @@ function renderMatrixView() {
         return;
     }
 
-    // 학생 목록 필터링 & 분반 순 정렬
     const filteredMembers = (state.members || [])
         .filter((m) => {
             if (!state.matrixShowInactive && (!m.active || m.group_status !== '활동')) return false;
@@ -1240,7 +1364,6 @@ function renderMatrixView() {
         return;
     }
 
-    // 날짜별 합계 집계
     const colTotals = targetSessions.map(() => 0);
 
     const theadCols = targetSessions.map((s) => {
@@ -1250,7 +1373,6 @@ function renderMatrixView() {
     }).join('');
 
     const sumHeaderLabel = metric === 'memorization' ? '암송합' : (metric === 'chamvit' ? '참빛합' : '출석/결석');
-
     const exportRows = [];
 
     const tbodyHtml = filteredMembers.map((m) => {
@@ -1307,7 +1429,6 @@ function renderMatrixView() {
         `;
             }
 
-            // 출석 모드
             const st = log?.status || (s.finalized_at ? '결석' : '');
             const reasonTxt = [log?.reasonLabel, log?.reasonDetail].filter(Boolean).join('·');
 
@@ -2036,7 +2157,6 @@ function buildStudentTimelineData(member) {
 
     const streak = computeRecentAbsentStreak(member, regularSessions, byMember);
 
-    // 최신 주일이 위로 오도록 내림차순
     const entries = [...displaySessions].reverse().map((s) => {
         const log = mLogs[s.session_id] || null;
         const beforeJoin = s.session_id < joinedAt;

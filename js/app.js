@@ -31,7 +31,7 @@ import {
     initCheckView,
     renderCheckView
 } from './checkView.js?v=1.0.1';
-import { initReportView, renderReportView } from './reportView.js?v=1.0.2';
+import { initReportView, renderReportView } from './reportView.js?v=1.0.4';
 import { initAdminView, openGuestModal, renderAdminView } from './adminView.js?v=1.0.0';
 
 let toastTimer = null;

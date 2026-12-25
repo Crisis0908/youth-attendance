@@ -5,7 +5,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
     <title>2027 중고등부 출석부</title>
-    <link rel="manifest" href="./manifest.json?v=1.0.3" />
+    <link rel="manifest" href="./manifest.json?v=1.0.4" />
     <link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon.png" />
     <link rel="shortcut icon" href="./icons/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
@@ -13,7 +13,7 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="stylesheet" href="./css/style.css?v=1.0.3" />
+    <link rel="stylesheet" href="./css/style.css?v=1.0.4" />
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
 </head>
@@ -271,6 +271,28 @@
                         <div class="card chart-card chart-wide">
                             <h3>3. 주간 출석(중등·고등 누적) 및 암송·참빛 추이</h3>
                             <div class="chart-wrap chart-wrap-tall"><canvas id="chartWeeklyTrend"></canvas></div>
+                            <div class="trend-tab-bar" id="trendTabBar" role="tablist" aria-label="주간 추이 항목 선택">
+                                <button type="button" class="trend-tab-btn active" data-trend-tab="all" role="tab"
+                                    aria-selected="true">
+                                    <span class="trend-dot dot-all"></span><span>전체</span>
+                                </button>
+                                <button type="button" class="trend-tab-btn" data-trend-tab="middle" role="tab"
+                                    aria-selected="false">
+                                    <span class="trend-dot dot-middle"></span><span>중등반 출석</span>
+                                </button>
+                                <button type="button" class="trend-tab-btn" data-trend-tab="high" role="tab"
+                                    aria-selected="false">
+                                    <span class="trend-dot dot-high"></span><span>고등반 출석</span>
+                                </button>
+                                <button type="button" class="trend-tab-btn" data-trend-tab="mem" role="tab"
+                                    aria-selected="false">
+                                    <span class="trend-dot dot-mem"></span><span>암송</span>
+                                </button>
+                                <button type="button" class="trend-tab-btn" data-trend-tab="chamvit" role="tab"
+                                    aria-selected="false">
+                                    <span class="trend-dot dot-chamvit"></span><span>참빛</span>
+                                </button>
+                            </div>
                         </div>
                         <div class="card chart-card chart-wide">
                             <h3>4. 당일 결석 사유 분포</h3>
@@ -932,7 +954,7 @@
     </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./js/app.js?v=1.0.2"></script>
+    <script type="module" src="./js/app.js?v=1.0.4"></script>
 </body>
 
 </html>
