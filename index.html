@@ -5,7 +5,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
     <title>2027 중고등부 출석부</title>
-    <link rel="manifest" href="./manifest.json?v=1.0.0" />
+    <link rel="manifest" href="./manifest.json?v=1.0.1" />
     <link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon.png" />
     <link rel="shortcut icon" href="./icons/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
@@ -240,10 +240,10 @@
                             <p id="reportSubtitle" class="muted"></p>
                         </div>
                         <div class="kpi-row">
-                            <div class="kpi-box kpi-site"><span>현장 출석</span><strong id="kpiSite">-</strong></div>
+                            <div class="kpi-box kpi-site"><span>출석</span><strong id="kpiSite">-</strong></div>
                             <div class="kpi-box kpi-late"><span>지각 · 결석</span><strong id="kpiLateAbsent">-</strong>
                             </div>
-                            <div class="kpi-box kpi-mem"><span>말씀 암송</span><strong id="kpiMem">-</strong></div>
+                            <div class="kpi-box kpi-mem"><span>암송</span><strong id="kpiMem">-</strong></div>
                             <div class="kpi-box kpi-chamvit"><span>참빛</span><strong id="kpiChamvit">-</strong></div>
                         </div>
                     </div>
@@ -373,9 +373,9 @@
                             <span>정렬</span>
                             <select id="personalSortSelect">
                                 <option value="award_tier" selected>시상 등급순 (개근→정근)</option>
-                                <option value="site_desc">현장 출석 많은 순</option>
+                                <option value="site_desc">출석 많은 순</option>
                                 <option value="ontime_desc">정시 출석 많은 순</option>
-                                <option value="mem_desc">말씀 암송 많은 순</option>
+                                <option value="mem_desc">암송 많은 순</option>
                                 <option value="chamvit_desc">참빛 많은 순</option>
                                 <option value="rate_desc">출석률 높은 순</option>
                                 <option value="class_asc">분반 · 학년순</option>
@@ -844,7 +844,7 @@
     </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./js/app.js?v=1.0.0"></script>
+    <script type="module" src="./js/app.js?v=1.0.1"></script>
 </body>
 
 </html>

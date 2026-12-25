@@ -1,5 +1,5 @@
 /**
- * 2027 중고등부 출석부 TAB 1: 분반 출석체크 · 8반 현황판 · 사유 모달 (v1.0.0)
+ * 2027 중고등부 출석부 TAB 1: 분반 출석체크 · 8반 현황판 · 사유 모달 (v1.0.1)
  */
 import {
     esc,
@@ -24,6 +24,13 @@ import {
 let modalMemberId = null;
 let selectedReasonId = '';
 let callbacks = {};
+
+function formatTeacherShort(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return '-';
+    if (clean.endsWith('t') || clean.endsWith('T')) return clean;
+    return `${clean}t`;
+}
 
 export function initCheckView(handlers) {
     callbacks = handlers || {};
@@ -193,8 +200,6 @@ export function initCheckView(handlers) {
             const nextVal = !(cur && cur[field]);
             const patch = { [field]: nextVal };
 
-            // 아직 출석 상태가 미체크인 학생의 암송/참빛을 켜면 자동으로 출석(또는 자동지각) 전환
-            // 이미 '결석'인 학생은 결석 상태를 유지한 채 암송/참빛만 수동 수정 허용
             if (!cur || !cur.attendance_status) {
                 patch.attendance_status = (state.autoLate && isAfterLateTime(state.lateTime)) ? '지각' : '출석';
             }
@@ -221,7 +226,6 @@ export function initCheckView(handlers) {
             }
 
             if (targetStatus === '결석') {
-                // 방식 A: 결석으로 처음 전환할 때 암송·참빛 자동 X 초기화 (이후 수동으로 O 재수정 가능)
                 if (curStatus !== '결석') {
                     setMemberLog(memberId, {
                         attendance_status: '결석',
@@ -297,7 +301,6 @@ export function initCheckView(handlers) {
             reason_detail: detail
         };
 
-        // 결석 사유 칩을 직접 고른 경우(지각 제외) 결석으로 전환 + 암송/참빛 초기 X
         if (reasonObj && curStatus !== '결석' && curStatus !== '지각') {
             patch.attendance_status = '결석';
             patch.memorization = false;
@@ -322,12 +325,10 @@ export function initCheckView(handlers) {
 export function renderCheckView() {
     if (isViewer()) return;
 
-    // 마스터 범위 토글 UI 동기화
     document.querySelectorAll('#masterScopeGroup .seg-btn').forEach((b) => {
         b.classList.toggle('active', b.dataset.scope === state.masterScope);
     });
 
-    // 마스터 전체 보기일 때만 부서/분반 툴바 표시
     const classFilterWrap = document.getElementById('checkClassFilterWrap');
     if (classFilterWrap) {
         classFilterWrap.classList.toggle('hidden', !(isMaster() && state.masterScope === 'all'));
@@ -364,7 +365,7 @@ function renderCheckClassDropdown() {
     );
     const options = ['<option value="전체">전체 분반</option>'];
     filteredClasses.forEach((c) => {
-        const teacherTxt = c.teacher_name ? ` (${c.teacher_name})` : '';
+        const teacherTxt = c.teacher_name ? ` (${formatTeacherShort(c.teacher_name)})` : '';
         options.push(
             `<option value="${esc(c.class_id)}" ${state.checkClassId === c.class_id ? 'selected' : ''}>${esc(c.name + teacherTxt)}</option>`
         );
@@ -463,7 +464,7 @@ export function getLiveClassProgress() {
     return {
         total_classes: list.length,
         completed_classes_cnt: completed.length,
-        pending_class_names: pending.map((x) => `${x.name}(${x.teacher_name || '미지정'})`),
+        pending_class_names: pending.map((x) => `${x.name}(${x.teacher_name ? formatTeacherShort(x.teacher_name) : '미지정'})`),
         incomplete_class_names: incomplete.map((x) => `${x.name}(${x.checked_cnt}/${x.active_total})`),
         classes: list
     };
@@ -500,7 +501,7 @@ function renderMasterClassProgress() {
           <span class="cls-prog-count">${c.checked_cnt}/${c.active_total}</span>
         </div>
         <div class="cls-prog-sub">
-          <span>${esc(c.teacher_name || '-')}</span>
+          <span>${esc(formatTeacherShort(c.teacher_name))}</span>
           <span>${statusLabel} · 출석 ${c.site_attended_cnt}</span>
         </div>
       </button>
@@ -514,7 +515,6 @@ function renderMasterClassProgress() {
 function getScopeMembers(includeInactive = false) {
     const myCid = getMyClassId();
     return state.members.filter((m) => {
-        // 1) 권한·범위 격리
         if (!isMaster()) {
             if (m.class_id !== myCid) return false;
         } else if (state.masterScope === 'my') {
@@ -592,7 +592,6 @@ function renderProgressBanner() {
         return;
     }
 
-    // 마스터 전체 보기 상태
     if (state.checkClassId !== '전체') {
         const info = getEffectiveClassInfo(state.checkClassId);
         if (divTag) {
@@ -601,7 +600,7 @@ function renderProgressBanner() {
         }
         if (titleEl) {
             titleEl.textContent = info
-                ? `${info.name}${info.teacher_name ? ` (${info.teacher_name} 선생님)` : ''}`
+                ? `${info.name}${info.teacher_name ? ` (${formatTeacherShort(info.teacher_name)})` : ''}`
                 : state.checkClassId;
         }
     } else {
@@ -642,7 +641,7 @@ function renderLiveStats() {
             출석: '정시 출석 학생만 보는 중',
             지각: '지각 학생만 보는 중',
             결석: '결석 학생만 보는 중',
-            암송: '말씀 암송 완료 학생만 보는 중',
+            암송: '암송 완료 학생만 보는 중',
             참빛: '참빛 완료 학생만 보는 중',
             미체크: '아직 체크하지 않은 학생만 보는 중'
         };
@@ -689,7 +688,7 @@ function renderCardHtml(m) {
 
       <div class="activity-btn-row">
         <button type="button" class="act-btn btn-mem ${log.memorization ? 'active' : ''}" data-activity="memorization">
-          <span>말씀 암송</span>
+          <span>암송</span>
           <span class="act-pill">${log.memorization ? 'O' : 'X'}</span>
         </button>
         <button type="button" class="act-btn btn-chamvit ${log.chamvit ? 'active' : ''}" data-activity="chamvit">
@@ -735,7 +734,6 @@ function renderMemberCards() {
         return;
     }
 
-    // 마스터 전체 보기(개별 분반 미선택)일 때는 8개 분반별 섹션으로 구분 표시
     const groupByClass = isMaster() && state.masterScope === 'all' && state.checkClassId === '전체';
     if (groupByClass) {
         const blocks = [];
@@ -743,7 +741,7 @@ function renderMemberCards() {
             const inClass = sortMembers(filtered.filter((m) => m.class_id === cls.class_id), state.sortMode);
             if (inClass.length === 0) return;
             const divCls = cls.division === '고등반' ? 'is-high' : 'is-middle';
-            const teacherTxt = cls.teacher_name ? ` · ${cls.teacher_name} 선생님` : '';
+            const teacherTxt = cls.teacher_name ? ` · ${formatTeacherShort(cls.teacher_name)}` : '';
             blocks.push(`
         <div>
           <h3 class="group-section-title ${divCls}">

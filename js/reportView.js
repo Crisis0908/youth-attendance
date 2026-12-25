@@ -1,5 +1,5 @@
 /**
- * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 8반 현황판 · 4종 차트 · 연말 시상 집계 (v1.0.0)
+ * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 8반 현황판 · 4종 차트 · 연말 시상 집계 (v1.0.1)
  */
 import {
     CONFIG,
@@ -30,6 +30,28 @@ const charts = {
 let callbacks = {};
 let lastPersonalRows = [];
 let lastPersonalTotalSessions = 0;
+
+function formatTeacherShort(name) {
+    const clean = String(name || '').trim();
+    if (!clean) return '-';
+    if (clean.endsWith('t') || clean.endsWith('T')) return clean;
+    return `${clean}t`;
+}
+
+// 백엔드 Code.gs 재배포 전에도 카톡 보고서 문구에 '암송'과 'OOO t'가 즉시 반영되도록 보정
+function normalizeReportText(rawText) {
+    let out = String(rawText || '').replace(/■\s*말씀\s*암송/g, '■ 암송');
+    const classes = Array.isArray(state.report?.class_summary)
+        ? state.report.class_summary
+        : (state.classes || []);
+    classes.forEach((c) => {
+        const tName = String(c.teacher_name || '').trim();
+        if (!tName || tName.endsWith('t') || tName.endsWith('T')) return;
+        const escaped = tName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        out = out.replace(new RegExp(`\\(${escaped}\\):`, 'g'), `(${tName}t):`);
+    });
+    return out;
+}
 
 /* ============================================================================
  * Chart.js 팔레트 & 수치 라벨 플러그인
@@ -101,7 +123,6 @@ const valueLabelPlugin = {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
-        // 1) 도넛 차트
         if (chartType === 'doughnut') {
             const meta = chart.getDatasetMeta(0);
             const data = chart.data.datasets[0]?.data || [];
@@ -128,7 +149,6 @@ const valueLabelPlugin = {
             return;
         }
 
-        // 2) 가로 막대 차트 (결석 사유)
         if (chart.options.indexAxis === 'y') {
             const meta = chart.getDatasetMeta(0);
             const data = chart.data.datasets[0]?.data || [];
@@ -144,7 +164,6 @@ const valueLabelPlugin = {
             return;
         }
 
-        // 3) 세로 막대 · 누적 막대 + 복수 추이선
         const isStackedBar = Boolean(pluginOptions?.showStackTotal);
         const stackedTotals = {};
         const stackedTopY = {};
@@ -203,7 +222,6 @@ const valueLabelPlugin = {
             });
         }
 
-        // 암송·참빛 2개 추이선 라벨 겹침 회피 배치
         Object.values(lineLabelsByIdx).forEach((items) => {
             items.sort((a, b) => a.y - b.y);
             const placedY = [];
@@ -232,7 +250,6 @@ const valueLabelPlugin = {
 export function initReportView(handlers) {
     callbacks = handlers || {};
 
-    // 서브 탭 전환
     document.getElementById('reportSubTabBar')?.addEventListener('click', (e) => {
         const btn = e.target.closest('.subtab-btn');
         if (!btn) return;
@@ -240,7 +257,6 @@ export function initReportView(handlers) {
         renderReportView();
     });
 
-    // 주간 보고서 컨트롤
     document.getElementById('reportDateSelect')?.addEventListener('change', (e) => {
         if (e.target.value && callbacks.onDateChange) {
             callbacks.onDateChange(e.target.value);
@@ -261,11 +277,11 @@ export function initReportView(handlers) {
     }
 
     document.getElementById('btnCopySummaryReport')?.addEventListener('click', () => {
-        copyText(state.report?.report_text_summary, '반별 요약 보고서가 복사되었습니다.');
+        copyText(normalizeReportText(state.report?.report_text_summary), '반별 요약 보고서가 복사되었습니다.');
     });
 
     document.getElementById('btnCopyDetailReport')?.addEventListener('click', () => {
-        copyText(state.report?.report_text_detail, '전체 상세 보고서가 복사되었습니다.');
+        copyText(normalizeReportText(state.report?.report_text_detail), '전체 상세 보고서가 복사되었습니다.');
     });
 
     document.getElementById('btnDownloadPng')?.addEventListener('click', downloadReportPng);
@@ -316,7 +332,6 @@ export function initReportView(handlers) {
         }
     });
 
-    // 개인별 누적: 기간 단위(년/분기/월) · 세부 기간 · 정렬 · 부서/분반/검색
     document.getElementById('personalPeriodUnitGroup')?.addEventListener('click', (e) => {
         const btn = e.target.closest('.seg-btn');
         if (!btn) return;
@@ -479,7 +494,7 @@ function renderClassBoard(r) {
         <div class="board-class-card">
           <div class="board-class-head ${headCls}">
             <span>${esc(c.short_name || c.name)}</span>
-            <span>${esc(c.teacher_name || '-')}</span>
+            <span>${esc(formatTeacherShort(c.teacher_name))}</span>
           </div>
           <div class="board-class-body">
             <div class="board-stat-item">
@@ -543,15 +558,15 @@ function renderNameCards(r) {
 
     container.innerHTML = `
     <div class="name-card">
-      <h4>중등반 현장 출석 (${r.middle_cnt}명)</h4>
+      <h4>중등반 출석 (${r.middle_cnt}명)</h4>
       ${buildDivAttHtml('중등반')}
     </div>
     <div class="name-card">
-      <h4>고등반 현장 출석 (${r.high_cnt}명)</h4>
+      <h4>고등반 출석 (${r.high_cnt}명)</h4>
       ${buildDivAttHtml('고등반')}
     </div>
     <div class="name-card">
-      <h4>말씀 암송 (${r.memorization_cnt}명)</h4>
+      <h4>암송 (${r.memorization_cnt}명)</h4>
       <div class="name-list">${(r.memorization_names || []).length ? esc(r.memorization_names.join(', ')) : '<span class="muted">없음</span>'}</div>
     </div>
     <div class="name-card">
@@ -578,9 +593,10 @@ function renderPreviewBox() {
     });
     const el = document.getElementById('reportTextPreview');
     if (!el || !state.report) return;
-    el.textContent = mode === 'detail'
+    const raw = mode === 'detail'
         ? (state.report.report_text_detail || '')
         : (state.report.report_text_summary || '');
+    el.textContent = normalizeReportText(raw);
 }
 
 /* ============================================================================
@@ -631,7 +647,7 @@ function renderStatusDonut(r, opts = {}) {
                     mutedColor: pal.muted,
                     surfaceBg: pal.surfaceBg,
                     centerTitle: `${r.site_attended_cnt}명`,
-                    centerSub: `현장 출석 (${(r.attendance_rate * 100).toFixed(1)}%)`
+                    centerSub: `출석 (${(r.attendance_rate * 100).toFixed(1)}%)`
                 }
             }
         }
@@ -668,8 +684,8 @@ function renderDivisionBar(r, opts = {}) {
             labels: ['중등반', '고등반'],
             datasets: [
                 { label: '활동 총원', data: [midTotal, highTotal], backgroundColor: '#94a3b8', borderRadius: 4 },
-                { label: '현장 출석', data: [midSite, highSite], backgroundColor: '#10b981', borderRadius: 4 },
-                { label: '말씀 암송', data: [midMem, highMem], backgroundColor: '#7c3aed', borderRadius: 4 },
+                { label: '출석', data: [midSite, highSite], backgroundColor: '#10b981', borderRadius: 4 },
+                { label: '암송', data: [midMem, highMem], backgroundColor: '#7c3aed', borderRadius: 4 },
                 { label: '참빛', data: [midCham, highCham], backgroundColor: '#ea580c', borderRadius: 4 }
             ]
         },
@@ -744,7 +760,7 @@ function renderTrendChart(opts = {}) {
                 },
                 {
                     type: 'line',
-                    label: '말씀 암송',
+                    label: '암송',
                     data: list.map((s) => s.memorization_cnt || 0),
                     borderColor: '#7c3aed',
                     backgroundColor: '#7c3aed',
@@ -1039,12 +1055,10 @@ function evaluateAwardTier(row, totalSessions, cfg) {
     const lateMode = cfg.regular_late_mode || 'ignore';
     const latePerAbsent = Math.max(1, Number(cfg.regular_late_per_absent ?? 3));
 
-    // 1) 개근: 결석 0회 + 지각 perfect_max_late 이하
     if (row.eff_absent === 0 && row.late <= perfMaxLate) {
         return 'perfect';
     }
 
-    // 2) 정근: 개근 미만 학생 중 허용 결석 및 지각 반영 기준 충족
     let penalty = row.eff_absent;
     if (lateMode === 'add_to_absent') {
         penalty = row.eff_absent + row.late;
@@ -1061,7 +1075,6 @@ function computePersonalStats() {
     const cfg = getActiveAwardConfig();
     const cutoffDate = cfg.cutoff_date || '2027-12-26';
 
-    // 실제 체크 로그가 1건 이상 존재하는 주일 집합 (미래·빈 일정 분모 왜곡 이중 차단)
     const loggedSessionIds = new Set();
     (state.allLogsCompact || []).forEach((item) => {
         if (item && item[0]) loggedSessionIds.add(item[0]);
@@ -1206,7 +1219,6 @@ function sortPersonalRows(rows, sortKey) {
             if (b.on_time !== a.on_time) return b.on_time - a.on_time;
             if (a.late !== b.late) return a.late - b.late;
         } else {
-            // 기본: 시상 등급순 (개근 → 정근 → 중도등록 → 일반)
             const ta = getTierOrder(a.award_tier);
             const tb = getTierOrder(b.award_tier);
             if (ta !== tb) return ta - tb;
@@ -1247,7 +1259,6 @@ function renderPersonalStatsView() {
         infoEl.textContent = `${periodLabel} (~${cfg.cutoff_date}) · 정규 예배 ${totalSessions}회 기준 · 중도 등록 학생은 등록일 이후 출석률 별도 참고`;
     }
 
-    // 시상 하이라이트 4종 (활동 정식 학생 기준, 비활성 포함 체크 시 전체)
     const awardPool = rows.filter((m) => state.personalShowInactive || (m.active && m.group_status === '활동'));
     const perfectNames = awardPool
         .filter((m) => m.award_tier === 'perfect')
@@ -1279,7 +1290,7 @@ function renderPersonalStatsView() {
       </div>
       <div class="award-card card-mem">
         <div class="award-card-head">
-          <span class="award-title">최다 말씀 암송</span>
+          <span class="award-title">최다 암송</span>
           <span class="award-score score-mem">${topMem.value}회</span>
         </div>
         <div class="award-names">${topMem.names.length ? esc(topMem.names.join(', ')) : '<span class="muted">기록 없음</span>'}</div>
@@ -1294,7 +1305,6 @@ function renderPersonalStatsView() {
     `;
     }
 
-    // 개인별 표 필터링 & 정렬
     const filtered = rows.filter((m) => {
         if (!state.personalShowInactive && (!m.active || m.group_status !== '활동')) return false;
         if (state.personalDivision !== '전체' && m.division !== state.personalDivision) return false;
@@ -1426,7 +1436,7 @@ function exportPersonalStatsCsv() {
 
     const headers = [
         '순위', 'ID', '이름', '부서', '분반', '학년', '상태', '등록일',
-        '시상구분', '정시', '지각', '현장출석합', '결석', '암송', '참빛',
+        '시상구분', '정시', '지각', '출석합', '결석', '암송', '참빛',
         '전체출석률(%)', '등록후출석률(%)'
     ];
     const csvRows = [headers.join(',')];

@@ -1,5 +1,5 @@
 /**
- * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 마감/초기화 제어 (v1.0.0)
+ * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 마감/초기화 제어 (v1.0.1)
  */
 import { esc, getDayOfWeekKo, initTheme, toggleTheme } from './config.js?v=1.0.0';
 import {
@@ -30,13 +30,23 @@ import {
     getLiveClassProgress,
     initCheckView,
     renderCheckView
-} from './checkView.js?v=1.0.0';
-import { initReportView, renderReportView } from './reportView.js?v=1.0.0';
+} from './checkView.js?v=1.0.1';
+import { initReportView, renderReportView } from './reportView.js?v=1.0.1';
 import { initAdminView, openGuestModal, renderAdminView } from './adminView.js?v=1.0.0';
 
 let toastTimer = null;
 let isConnected = false;
 let isAuthSubmitting = false;
+
+function formatTeacherHonorific(user) {
+    const raw = String(user?.name || '').trim();
+    if (!raw) return '선생님';
+    if (raw.endsWith('선생님')) return raw;
+    if (user?.role === 'VIEWER' && raw.includes('공용')) {
+        return '임원·보조교사 선생님';
+    }
+    return `${raw} 선생님`;
+}
 
 /* ============================================================================
  * 공통 UI 헬퍼 (토스트 · 로딩 · 헤더 배지 · 권한별 화면 가시성)
@@ -69,14 +79,15 @@ function updateHeaderRoleBadge(connected) {
     }
 
     const u = state.authUser;
+    const honorific = formatTeacherHonorific(u);
     if (u.role === 'MASTER_ADMIN') {
-        el.textContent = `마스터 · ${u.name}`;
+        el.textContent = `마스터 · ${honorific}`;
         el.className = 'badge badge-master';
     } else if (u.role === 'VIEWER') {
-        el.textContent = `열람 전용 · ${u.name}`;
+        el.textContent = `열람 전용 · ${honorific}`;
         el.className = 'badge badge-viewer';
     } else {
-        el.textContent = `${u.assigned_class_name || u.assigned_class_id} · ${u.name}`;
+        el.textContent = `${u.assigned_class_name || u.assigned_class_id} · ${honorific}`;
         el.className = 'badge badge-ok';
     }
 }
@@ -85,19 +96,16 @@ function applyRoleVisibility() {
     const master = isMaster();
     const viewer = isViewer();
 
-    // 메인 3개 탭 노출 제어
     document.getElementById('tabBtnCheck')?.classList.toggle('hidden', viewer);
     document.getElementById('tabBtnReport')?.classList.remove('hidden');
     document.getElementById('tabBtnAdmin')?.classList.toggle('hidden', !master);
 
-    // 마스터 전용 개별 컨트롤 제어 (접이식 서랍·툴바는 checkView.js가 상태에 맞춰 관리)
     document.getElementById('btnResetDate')?.classList.toggle('hidden', !master);
     document.getElementById('btnToggleSessionPanel')?.classList.toggle('hidden', !master);
     document.getElementById('btnFinalizeSession')?.classList.toggle('hidden', !master);
     document.getElementById('masterClassProgressCard')?.classList.toggle('hidden', !master);
     document.getElementById('masterAwardControlCard')?.classList.toggle('hidden', !master);
 
-    // 허용되지 않은 탭에 머물러 있으면 안전한 기본 탭으로 이동
     if (viewer && state.activeTab !== 'report') {
         switchTab('report', true);
     } else if (!master && state.activeTab === 'admin') {
@@ -152,19 +160,16 @@ async function loadDateData(targetDate, opts = {}) {
         return false;
     }
 
-    // 1) 서버 인증 통과 즉시 검증된 코드 저장 및 인증 창 자동 닫기
     if (opts.codeToCommit) {
         setAccessCode(opts.codeToCommit.code, opts.codeToCommit.remember);
     }
     closeAuthModal();
 
-    // 2) 화면 렌더링은 별도 try/catch로 분리
     try {
         const prevRole = state.authUser?.role || '';
         const restored = applyBootstrapData(data);
         updateHeaderRoleBadge(true);
 
-        // 로그인 직후 또는 역할 변경 시 역할에 맞는 시작 탭 자동 진입
         if (opts.isFreshLogin || prevRole !== state.authUser?.role) {
             state.activeTab = isViewer() ? 'report' : 'check';
             switchTab(state.activeTab, true);
@@ -172,8 +177,15 @@ async function loadDateData(targetDate, opts = {}) {
 
         renderAll();
 
+        const honorific = formatTeacherHonorific(state.authUser);
         if (restored > 0) {
-            showToast(`미저장 로컬 기록 ${restored}명을 복원했습니다. [우리 반 저장]을 눌러주세요.`);
+            showToast(
+                opts.isFreshLogin
+                    ? `${honorific} 환영합니다! 미저장 기록 ${restored}명을 복원했습니다.`
+                    : `미저장 로컬 기록 ${restored}명을 복원했습니다. [우리 반 저장]을 눌러주세요.`
+            );
+        } else if (opts.isFreshLogin && !opts.suppressAutoWelcome) {
+            showToast(`${honorific} 환영합니다!`);
         }
     } catch (renderErr) {
         console.error('renderAll error:', renderErr);
@@ -259,7 +271,6 @@ function openFinalizeModal() {
     `;
     }
 
-    // 미입력 분반 존재 시 빨간 경고 배너 및 이중 잠금
     const hasIncomplete = !isBreak && progress.incomplete_class_names.length > 0;
     const warnBanner = document.getElementById('finalizeWarningBanner');
     const warnText = document.getElementById('finalizeWarningText');
@@ -441,7 +452,6 @@ function openAuthModal() {
 
     if (rememberChk) rememberChk.checked = getRememberCode();
     if (urlInput) urlInput.value = currentUrl;
-    // config.js에 아직 URL이 내장되지 않았다면 고급 서버 설정을 자동 펼침
     if (advDetails) advDetails.open = !currentUrl;
 
     const modal = document.getElementById('authModal');
@@ -468,7 +478,6 @@ function closeAuthModal() {
 function initApp() {
     initTheme();
 
-    // 헤더 액션
     document.getElementById('btnToggleTheme')?.addEventListener('click', () => {
         const next = toggleTheme();
         if (state.report) renderReportView();
@@ -485,7 +494,6 @@ function initApp() {
     document.getElementById('btnOpenAuth')?.addEventListener('click', openAuthModal);
     document.getElementById('btnRefresh')?.addEventListener('click', () => loadDateData(state.date));
 
-    // 인증 모달 이벤트
     document.getElementById('btnToggleCodeVis')?.addEventListener('click', () => {
         const input = document.getElementById('inputAccessCode');
         const btn = document.getElementById('btnToggleCodeVis');
@@ -538,24 +546,21 @@ function initApp() {
             const rememberVal = document.getElementById('chkRememberCode')?.checked ?? true;
 
             if (urlVal) setGasUrl(urlVal);
-            // 세션에 임시 반영해 서버 검증
             setAccessCode(codeVal, false);
 
             const ok = await loadDateData(state.date, {
                 skipOpenModalOnFail: true,
                 isFreshLogin: true,
+                suppressAutoWelcome: true,
                 codeToCommit: { code: codeVal, remember: rememberVal }
             });
 
             if (ok) {
-                const u = state.authUser;
-                const roleLabel = u?.role === 'VIEWER'
-                    ? '열람 전용'
-                    : (u?.role === 'MASTER_ADMIN' ? '마스터 관리자' : (u?.assigned_class_name || '분반 교사'));
+                const honorific = formatTeacherHonorific(state.authUser);
                 showToast(
                     rememberVal
-                        ? `${u?.name || ''} (${roleLabel}) 접속 완료 · 코드 유지됨`
-                        : `${u?.name || ''} (${roleLabel}) 접속 완료 · 현재 세션만 유지`
+                        ? `${honorific} 환영합니다!`
+                        : `${honorific} 환영합니다! (현재 세션만 유지)`
                 );
             } else {
                 const input = document.getElementById('inputAccessCode');
@@ -570,7 +575,6 @@ function initApp() {
         }
     });
 
-    // 최종 마감 모달 이벤트
     document.getElementById('btnCloseFinalizeModal')?.addEventListener('click', closeFinalizeModal);
     document.getElementById('btnCancelFinalize')?.addEventListener('click', closeFinalizeModal);
     document.getElementById('finalizePendingConfirmChk')?.addEventListener('change', (e) => {
@@ -582,7 +586,6 @@ function initApp() {
         if (e.target.id === 'finalizeModal') closeFinalizeModal();
     });
 
-    // 날짜 초기화 모달 이벤트
     document.getElementById('btnCloseResetModal')?.addEventListener('click', closeResetModal);
     document.getElementById('btnCancelReset')?.addEventListener('click', closeResetModal);
     document.getElementById('resetConfirmCheckbox')?.addEventListener('change', (e) => {
@@ -594,7 +597,6 @@ function initApp() {
         if (e.target.id === 'resetModal') closeResetModal();
     });
 
-    // 뷰 모듈 초기화
     initCheckView({
         onDateChange: (d) => loadDateData(d),
         onSync: syncAttendance,
@@ -616,7 +618,6 @@ function initApp() {
         onToast: showToast
     });
 
-    // 미저장 기록 이탈 경고
     window.addEventListener('beforeunload', (e) => {
         if (state.dirtyIds.size > 0) {
             e.preventDefault();
@@ -624,7 +625,6 @@ function initApp() {
         }
     });
 
-    // 자동 접속 또는 로그인 모달 표시
     if (getGasUrl() && getAccessCode()) {
         loadDateData(state.date, { isFreshLogin: true });
     } else {
