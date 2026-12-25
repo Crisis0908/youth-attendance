@@ -43,7 +43,7 @@ function formatTeacherHonorific(user) {
     if (!raw) return '선생님';
     if (raw.endsWith('선생님')) return raw;
     if (user?.role === 'VIEWER' && raw.includes('공용')) {
-        return '임원·보조교사 선생님';
+        return '선생님';
     }
     return `${raw} 선생님`;
 }
