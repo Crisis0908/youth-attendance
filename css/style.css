@@ -2190,3 +2190,478 @@ h4 {
         font-size: 0.96rem;
     }
 }
+
+/* ============================================================================
+ * 11. 출결표 매트릭스(B) · 개인 출결 타임라인 모달(A) · 연속 결석 배지 (v1.0.2)
+ * ========================================================================== */
+.tag-streak-warn {
+    background: rgba(220, 38, 38, 0.14);
+    color: #dc2626;
+    border: 1px solid rgba(220, 38, 38, 0.28);
+}
+
+[data-theme="dark"] .tag-streak-warn {
+    background: rgba(248, 113, 113, 0.2);
+    color: #fca5a5;
+    border-color: rgba(248, 113, 113, 0.35);
+}
+
+/* 개인별 누적 행 클릭 유도 (아이디어 A 진입점) */
+.pstat-row.is-clickable {
+    cursor: pointer;
+    transition: border-color 0.14s ease, background 0.14s ease, transform 0.05s ease;
+}
+
+.pstat-row.is-clickable:hover {
+    border-color: var(--primary);
+    background: var(--surface-hover);
+}
+
+.pstat-row.is-clickable:active {
+    transform: scale(0.995);
+}
+
+.pstat-history-cue {
+    font-size: 0.71rem;
+    font-weight: 700;
+    color: var(--primary);
+    white-space: nowrap;
+}
+
+/* 출결표 범례 및 모바일 안내 */
+.matrix-legend-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 11px;
+    margin-bottom: 10px;
+    border-radius: 9px;
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    font-size: 0.79rem;
+    font-weight: 700;
+    color: var(--text-secondary);
+}
+
+.matrix-legend-items {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.matrix-legend-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+}
+
+/* 날짜 × 학생 고정 열 매트릭스 테이블 */
+.matrix-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    -webkit-overflow-scrolling: touch;
+}
+
+.matrix-table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: 0.82rem;
+}
+
+.matrix-table th,
+.matrix-table td {
+    border-bottom: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    padding: 7px 6px;
+    text-align: center;
+    vertical-align: middle;
+    background: var(--surface);
+}
+
+.matrix-table th:last-child,
+.matrix-table td:last-child {
+    border-right: none;
+}
+
+.matrix-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--surface-sub);
+    color: var(--text-secondary);
+    font-weight: 800;
+    padding: 8px 6px;
+}
+
+.matrix-table .mx-col-sticky {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    text-align: left;
+    min-width: 158px;
+    max-width: 215px;
+    padding: 7px 10px;
+    background: var(--surface);
+    box-shadow: 2px 0 6px rgba(15, 23, 42, 0.06);
+}
+
+.matrix-table thead .mx-col-sticky {
+    z-index: 5;
+    background: var(--surface-sub);
+}
+
+.matrix-table tfoot td {
+    background: var(--surface-sub);
+    font-weight: 800;
+    color: var(--text-secondary);
+    border-top: 1.5px solid var(--border-strong);
+    border-bottom: none;
+}
+
+.matrix-table tfoot .mx-col-sticky {
+    background: var(--surface-sub);
+}
+
+.matrix-table tbody tr:hover td {
+    background: var(--surface-hover);
+}
+
+.matrix-table tbody tr.row-inactive td {
+    opacity: 0.6;
+}
+
+.mx-date-th {
+    min-width: 56px;
+    line-height: 1.25;
+}
+
+.mx-date-day {
+    display: block;
+    font-size: 0.69rem;
+    font-weight: 600;
+    color: var(--muted);
+}
+
+.mx-date-th.is-nonreg {
+    background: var(--tag-sub-bg);
+}
+
+.mx-student-btn {
+    width: 100%;
+    border: none;
+    background: transparent;
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.mx-student-top {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.mx-student-top strong {
+    font-size: 0.87rem;
+    white-space: nowrap;
+}
+
+.mx-student-sub {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+
+.mx-cell-btn {
+    width: 100%;
+    min-width: 44px;
+    min-height: 36px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    padding: 3px 2px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    transition: background 0.12s ease, transform 0.05s ease;
+}
+
+.mx-cell-btn:hover {
+    background: rgba(15, 118, 110, 0.1);
+}
+
+.mx-cell-btn:active {
+    transform: scale(0.95);
+}
+
+.mx-sym {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 800;
+    line-height: 1;
+}
+
+.mx-sym.is-present {
+    background: var(--tag-ok-bg);
+    color: var(--success);
+}
+
+.mx-sym.is-late {
+    background: var(--tag-sub-bg);
+    color: var(--late);
+}
+
+.mx-sym.is-absent {
+    background: rgba(220, 38, 38, 0.12);
+    color: #dc2626;
+}
+
+[data-theme="dark"] .mx-sym.is-absent {
+    background: rgba(248, 113, 113, 0.2);
+    color: #fca5a5;
+}
+
+.mx-sym.is-mem {
+    background: rgba(124, 58, 237, 0.16);
+    color: var(--mem);
+}
+
+.mx-sym.is-chamvit {
+    background: var(--cls-ms-bg);
+    color: var(--chamvit-active);
+}
+
+.mx-sym.is-empty {
+    color: var(--muted);
+    opacity: 0.55;
+}
+
+.mx-sub-reason {
+    font-size: 0.65rem;
+    font-weight: 700;
+    color: var(--muted);
+    max-width: 52px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.mx-col-sum {
+    min-width: 64px;
+    font-weight: 800;
+    white-space: nowrap;
+    background: var(--surface-sub);
+}
+
+/* 개인별 출결 타임라인 모달 (아이디어 A) */
+.modal-card-wide {
+    max-width: 560px;
+}
+
+.history-modal-title-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.history-summary-strip {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 12px;
+}
+
+.history-kpi {
+    background: var(--surface-sub);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 7px 4px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.history-kpi span {
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--muted);
+}
+
+.history-kpi strong {
+    font-size: 0.94rem;
+    font-weight: 800;
+}
+
+.history-kpi.k-site strong {
+    color: var(--primary);
+}
+
+.history-kpi.k-ontime strong {
+    color: var(--success);
+}
+
+.history-kpi.k-late strong {
+    color: var(--late);
+}
+
+.history-kpi.k-absent strong {
+    color: #dc2626;
+}
+
+.history-kpi.k-mem strong {
+    color: var(--mem);
+}
+
+.history-kpi.k-chamvit strong {
+    color: var(--chamvit-active);
+}
+
+[data-theme="dark"] .history-kpi.k-absent strong {
+    color: #fca5a5;
+}
+
+.history-timeline-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 46vh;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.ht-row {
+    background: var(--surface-sub);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.ht-row.is-absent {
+    border-color: rgba(220, 38, 38, 0.35);
+    background: rgba(220, 38, 38, 0.05);
+}
+
+.ht-row.is-late {
+    border-color: var(--card-late-border);
+    background: var(--card-late-bg);
+}
+
+.ht-row.is-focused {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2.5px rgba(15, 118, 110, 0.28);
+}
+
+.ht-row-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.ht-date {
+    font-size: 0.86rem;
+    font-weight: 800;
+    color: var(--text);
+}
+
+.ht-badges {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.ht-status-pill {
+    font-size: 0.74rem;
+    font-weight: 800;
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.ht-status-pill.st-present {
+    background: var(--success);
+    color: #ffffff;
+}
+
+.ht-status-pill.st-late {
+    background: var(--late);
+    color: #ffffff;
+}
+
+.ht-status-pill.st-absent {
+    background: #dc2626;
+    color: #ffffff;
+}
+
+.ht-status-pill.st-unmarked {
+    background: var(--tag-bg);
+    color: var(--muted);
+}
+
+.ht-act-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--tag-bg);
+    color: var(--muted);
+}
+
+.ht-act-pill.on-mem {
+    background: rgba(124, 58, 237, 0.16);
+    color: var(--mem);
+}
+
+.ht-act-pill.on-chamvit {
+    background: var(--cls-ms-bg);
+    color: var(--chamvit-active);
+}
+
+.ht-reason-line {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+@media (max-width: 680px) {
+    .history-summary-strip {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .matrix-table .mx-col-sticky {
+        min-width: 122px;
+        max-width: 145px;
+        padding: 6px 8px;
+    }
+
+    .mx-date-th {
+        min-width: 48px;
+    }
+}

@@ -5,14 +5,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
     <title>2027 중고등부 출석부</title>
-    <link rel="manifest" href="./manifest.json?v=1.0.1" />
+    <link rel="manifest" href="./manifest.json?v=1.0.2" />
     <link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon.png" />
     <link rel="shortcut icon" href="./icons/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#0f4c5c" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="stylesheet" href="./css/style.css?v=1.0.0" />
+    <link rel="stylesheet" href="./css/style.css?v=1.0.2" />
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
 </head>
@@ -124,7 +125,7 @@
                 </div>
             </div>
 
-            <!-- 실시간 상태 카운터 · 빠른 필터 6종 (공결 제외, 참빛 추가) -->
+            <!-- 실시간 상태 카운터 · 빠른 필터 6종 -->
             <div class="stats-strip" id="liveStatsStrip" role="group" aria-label="상태별 빠른 필터">
                 <button type="button" class="stat-pill stat-present" data-status-filter="출석">
                     <span>정시</span><strong id="cntOnTime">0</strong>
@@ -201,6 +202,7 @@
         <section id="tab-report" class="tab-panel">
             <div class="subtab-bar" id="reportSubTabBar" role="tablist">
                 <button type="button" class="subtab-btn active" data-subtab="weekly">주간 보고서 · 그래프</button>
+                <button type="button" class="subtab-btn" data-subtab="matrix">출결표 (날짜×학생)</button>
                 <button type="button" class="subtab-btn" data-subtab="personal">개인별 누적 · 연말 시상</button>
             </div>
 
@@ -297,7 +299,60 @@
                 </div>
             </div>
 
-            <!-- 서브 패널 2: 개인별 누적 · 연말 시상 집계 -->
+            <!-- 서브 패널 2: 출결표 (날짜 × 학생 매트릭스 · 아이디어 B) -->
+            <div id="reportPanelMatrix" class="hidden">
+                <div class="card report-controls">
+                    <div class="report-controls-left">
+                        <div class="segmented" id="matrixMetricGroup" role="group" aria-label="출결표 항목 선택">
+                            <button type="button" class="seg-btn active" data-metric="attendance">출석</button>
+                            <button type="button" class="seg-btn" data-metric="memorization">암송</button>
+                            <button type="button" class="seg-btn" data-metric="chamvit">참빛</button>
+                        </div>
+                        <label class="field-inline">
+                            <span>구간</span>
+                            <select id="matrixRangeSelect" aria-label="출결표 조회 구간"></select>
+                        </label>
+                    </div>
+                    <div class="report-controls-right">
+                        <button id="btnExportMatrixCsv" class="btn btn-success btn-sm" type="button">출결표 CSV 저장</button>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="section-head compact-head">
+                        <div>
+                            <h3>날짜별 전체 출결표</h3>
+                            <p class="muted">학생 이름이나 날짜 칸을 누르면 해당 학생의 상세 출결 타임라인(사유·암송·참빛)이 바로 열립니다.</p>
+                        </div>
+                        <span id="matrixPeriodBadge" class="badge badge-muted">0회 표시</span>
+                    </div>
+
+                    <div class="toolbar">
+                        <div class="segmented" id="matrixDivisionFilter">
+                            <button type="button" class="seg-btn active" data-division="전체">전체</button>
+                            <button type="button" class="seg-btn" data-division="중등반">중등반</button>
+                            <button type="button" class="seg-btn" data-division="고등반">고등반</button>
+                        </div>
+                        <select id="matrixClassFilter" class="select-compact" aria-label="출결표 분반 필터">
+                            <option value="전체">전체 분반</option>
+                        </select>
+                        <input id="matrixSearchInput" class="search-input" type="search" placeholder="이름 또는 초성 검색" />
+                        <label class="toggle-label compact">
+                            <input id="matrixAbsentOnlyToggle" type="checkbox" />
+                            <span>결석 이력만</span>
+                        </label>
+                        <label class="toggle-label compact">
+                            <input id="matrixShowInactiveToggle" type="checkbox" />
+                            <span>새친구·비활성</span>
+                        </label>
+                    </div>
+
+                    <div id="matrixLegendBar" class="matrix-legend-bar"></div>
+                    <div id="matrixTableContainer" class="matrix-table-wrap"></div>
+                </div>
+            </div>
+
+            <!-- 서브 패널 3: 개인별 누적 · 연말 시상 집계 -->
             <div id="reportPanelPersonal" class="hidden">
                 <!-- 전 교사 공통: 현재 적용 중인 시상 기준 안내 배너 -->
                 <div id="awardConfigBanner" class="card award-criteria-banner">
@@ -314,7 +369,7 @@
                     <div class="section-head compact-head">
                         <div>
                             <h3>마스터 전용 시상 기준 · 집계 종료일 설정</h3>
-                            <p class="muted">값을 바꾸면 아래 시상표가 즉시 미리보기 되며, [전체 교사 화면에 저장] 시 모든 교사 앱에 반영됩니다.</p>
+                            <p class="muted">값을 바꾸면 아래 시상표가 즉시 미리보기 되며, [전체 교사 화면에 기준 저장] 시 모든 교사 앱에 반영됩니다.</p>
                         </div>
                         <span class="badge badge-warn">MASTER ONLY</span>
                     </div>
@@ -397,8 +452,8 @@
                     <div class="section-head">
                         <div>
                             <h3>개인별 누적 출석 · 암송 · 참빛 현황</h3>
-                            <p id="personalSessionInfo" class="muted">2027.01.03~ 마감 정규예배 기준 · 중도 등록 학생은 등록일 이후 출석률 별도
-                                표기</p>
+                            <p id="personalSessionInfo" class="muted">2027.01.03~ 마감 정규예배 기준 · 학생을 누르면 날짜별 상세 이력이 열립니다.
+                            </p>
                         </div>
                         <span id="personalSessionCountBadge" class="badge badge-muted">기준 0회</span>
                     </div>
@@ -837,6 +892,40 @@
         </div>
     </div>
 
+    <!-- ===================== 모달 8: 개인별 출결 타임라인 (아이디어 A) ===================== -->
+    <div id="studentHistoryModal" class="modal-backdrop hidden" aria-hidden="true">
+        <div class="modal-card modal-card-wide">
+            <div class="section-head compact-head">
+                <div class="history-modal-title-wrap">
+                    <h2 id="historyModalTitle">개인 출결 이력</h2>
+                    <div id="historyModalMeta" class="member-meta"></div>
+                </div>
+                <button id="btnCloseHistoryModal" class="btn btn-ghost btn-sm" type="button">닫기</button>
+            </div>
+
+            <div id="historyStreakAlert" class="reset-warning-box hidden"></div>
+            <div id="historySummaryStrip" class="history-summary-strip"></div>
+
+            <div class="toolbar" style="margin-bottom:10px;">
+                <div class="segmented" id="historyFilterGroup" role="group" aria-label="이력 필터">
+                    <button type="button" class="seg-btn active" data-hfilter="all">전체 기록</button>
+                    <button type="button" class="seg-btn" data-hfilter="issues">결석 · 지각만</button>
+                </div>
+                <label class="toggle-label compact">
+                    <input id="historyIncludeBreakToggle" type="checkbox" />
+                    <span>휴회 · 특별행사 포함</span>
+                </label>
+            </div>
+
+            <div id="historyTimelineList" class="history-timeline-list"></div>
+
+            <div class="modal-actions">
+                <button id="btnCopyStudentHistory" class="btn btn-outline" type="button">이 학생 이력 복사</button>
+                <button id="btnCloseHistoryFooter" class="btn btn-primary" type="button">닫기</button>
+            </div>
+        </div>
+    </div>
+
     <!-- 로딩 오버레이 & 토스트 -->
     <div id="loadingOverlay" class="loading-overlay hidden">
         <div class="spinner"></div>
@@ -844,7 +933,7 @@
     </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./js/app.js?v=1.0.1"></script>
+    <script type="module" src="./js/app.js?v=1.0.2"></script>
 </body>
 
 </html>

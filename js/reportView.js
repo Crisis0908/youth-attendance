@@ -1,5 +1,5 @@
 /**
- * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 8반 현황판 · 4종 차트 · 연말 시상 집계 (v1.0.1)
+ * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 출결표(B) · 연말 시상 · 개인 타임라인(A) (v1.0.2)
  */
 import {
     CONFIG,
@@ -30,6 +30,23 @@ const charts = {
 let callbacks = {};
 let lastPersonalRows = [];
 let lastPersonalTotalSessions = 0;
+let lastMatrixExport = { dates: [], rows: [], metric: 'attendance', rangeLabel: '' };
+
+// 모달(아이디어 A) 내부 상태
+let historyModalMemberId = null;
+let historyModalFilter = 'all'; // 'all' | 'issues'
+let historyModalIncludeBreak = false;
+let historyModalFocusDate = '';
+
+function ensureV102State() {
+    if (!state.matrixMetric) state.matrixMetric = 'attendance'; // 'attendance' | 'memorization' | 'chamvit'
+    if (!state.matrixRange) state.matrixRange = 'recent_8';
+    if (!state.matrixDivision) state.matrixDivision = '전체';
+    if (!state.matrixClassId) state.matrixClassId = '전체';
+    if (state.matrixSearch === undefined) state.matrixSearch = '';
+    if (state.matrixAbsentOnly === undefined) state.matrixAbsentOnly = false;
+    if (state.matrixShowInactive === undefined) state.matrixShowInactive = false;
+}
 
 function formatTeacherShort(name) {
     const clean = String(name || '').trim();
@@ -38,9 +55,10 @@ function formatTeacherShort(name) {
     return `${clean}t`;
 }
 
-// 백엔드 Code.gs 재배포 전에도 카톡 보고서 문구에 '암송'과 'OOO t'가 즉시 반영되도록 보정
 function normalizeReportText(rawText) {
-    let out = String(rawText || '').replace(/■\s*말씀\s*암송/g, '■ 암송');
+    let out = String(rawText || '')
+        .replace(/■\s*말씀\s*암송/g, '■ 암송')
+        .replace(/현장\s*출석/g, '출석');
     const classes = Array.isArray(state.report?.class_summary)
         ? state.report.class_summary
         : (state.classes || []);
@@ -54,7 +72,109 @@ function normalizeReportText(rawText) {
 }
 
 /* ============================================================================
- * Chart.js 팔레트 & 수치 라벨 플러그인
+ * 공통 로그 인덱스 · 실현 주일 추출 · 연속 결석 계산
+ * ========================================================================== */
+function buildCompactLogIndex() {
+    const byMember = {};
+    const loggedSessionIds = new Set();
+
+    (state.allLogsCompact || []).forEach((item) => {
+        if (!Array.isArray(item) || !item[0] || !item[1]) return;
+        const sid = String(item[0]);
+        const mid = String(item[1]);
+        const status = String(item[2] || '');
+        const mem = item[3] === 1 || item[3] === true;
+        const chamvit = item[4] === 1 || item[4] === true;
+        const reasonLabel = String(item[5] || '');
+        const reasonDetail = String(item[6] || '');
+
+        loggedSessionIds.add(sid);
+        if (!byMember[mid]) byMember[mid] = {};
+        byMember[mid][sid] = { status, mem, chamvit, reasonLabel, reasonDetail };
+    });
+
+    // 현재 열어 둔 날짜(state.date)의 최신 상세 로그가 있으면 사유·메모까지 우선 반영
+    Object.values(state.logsMap || {}).forEach((log) => {
+        if (!log || !log.session_id || !log.member_id || !log.attendance_status) return;
+        const sid = String(log.session_id);
+        const mid = String(log.member_id);
+        loggedSessionIds.add(sid);
+        if (!byMember[mid]) byMember[mid] = {};
+        byMember[mid][sid] = {
+            status: String(log.attendance_status || ''),
+            mem: Boolean(log.memorization),
+            chamvit: Boolean(log.chamvit),
+            reasonLabel: String(log.reason_label || ''),
+            reasonDetail: String(log.reason_detail || '')
+        };
+    });
+
+    return { byMember, loggedSessionIds };
+}
+
+function getRealizedSessions({ includeNonRegular = false, cutoffDate = null } = {}) {
+    const { loggedSessionIds } = buildCompactLogIndex();
+    const sesMap = {};
+    (state.sessions || []).forEach((s) => {
+        if (s && s.session_id) sesMap[s.session_id] = s;
+    });
+
+    // 로그에는 있는데 Sessions 배열에 누락된 날짜도 안전하게 보완
+    loggedSessionIds.forEach((sid) => {
+        if (!sesMap[sid]) {
+            sesMap[sid] = {
+                session_id: sid,
+                quarter: getQuarter(sid),
+                session_type: '정규',
+                count_in_rate: true,
+                event_note: '',
+                finalized_at: ''
+            };
+        }
+    });
+
+    const today = todayKstStr();
+    return Object.values(sesMap)
+        .filter((s) => {
+            const sid = s.session_id;
+            if (!sid || sid < CONFIG.REGIME_START_DATE) return false;
+            if (cutoffDate && sid > cutoffDate) return false;
+
+            const isRealized = Boolean(s.finalized_at) || loggedSessionIds.has(sid) || (includeNonRegular && !s.count_in_rate && sid <= today);
+            if (!isRealized) return false;
+            if (!includeNonRegular && !s.count_in_rate) return false;
+            return true;
+        })
+        .sort((a, b) => a.session_id.localeCompare(b.session_id));
+}
+
+function computeRecentAbsentStreak(member, regularSessionsAsc, logByMember) {
+    const joinedAt = member.joined_at || CONFIG.REGIME_START_DATE;
+    const mLogs = logByMember[member.member_id] || {};
+    let streak = 0;
+
+    for (let i = regularSessionsAsc.length - 1; i >= 0; i--) {
+        const s = regularSessionsAsc[i];
+        if (s.session_id < joinedAt) break;
+        const log = mLogs[s.session_id];
+
+        if (log && log.status === '결석') {
+            streak++;
+        } else if (log && (log.status === '출석' || log.status === '지각')) {
+            break;
+        } else if (s.finalized_at) {
+            // 마감 완료된 정규 예배에 기록이 없으면 결석으로 간주
+            streak++;
+        } else {
+            // 아직 미마감 주일에서 미체크 상태면 오판 방지를 위해 건너뜀
+            continue;
+        }
+    }
+    return streak;
+}
+
+/* ============================================================================
+ * Chart.js 팔레트 & 수치 라벨 플러그인 (하단 X축 라벨 겹침 방지 포함)
  * ========================================================================== */
 function getChartPalette(forceTheme) {
     const theme = forceTheme || (document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light');
@@ -113,7 +233,7 @@ function drawRoundedPill(ctx, cx, cy, text, bgColor, borderColor, textColor) {
 const valueLabelPlugin = {
     id: 'valueLabelPlugin',
     afterDatasetsDraw(chart, _args, pluginOptions) {
-        const { ctx } = chart;
+        const { ctx, chartArea } = chart;
         const textColor = pluginOptions?.textColor || '#0f172a';
         const mutedColor = pluginOptions?.mutedColor || '#64748b';
         const surfaceBg = pluginOptions?.surfaceBg || '#ffffff';
@@ -222,19 +342,26 @@ const valueLabelPlugin = {
             });
         }
 
+        const minY = chartArea ? chartArea.top + 10 : 12;
+        const maxY = chartArea ? chartArea.bottom - 11 : 220;
+
         Object.values(lineLabelsByIdx).forEach((items) => {
             items.sort((a, b) => a.y - b.y);
             const placedY = [];
             items.forEach((item, idx) => {
-                let cy = idx === 0 ? item.y - 14 : item.y + 15;
+                let cy = idx === 0 ? item.y - 14 : item.y + 14;
                 if (totalLabelY[item.i] !== undefined && Math.abs(cy - totalLabelY[item.i]) < 16) {
-                    cy = item.y + 15;
+                    cy = item.y + 14;
+                }
+                if (cy > maxY) {
+                    cy = Math.max(minY, item.y - 14);
                 }
                 placedY.forEach((py) => {
                     if (Math.abs(cy - py) < 17) {
-                        cy = py + 18;
+                        cy = (py + 18 <= maxY) ? py + 18 : Math.max(minY, py - 18);
                     }
                 });
+                cy = Math.max(minY, Math.min(maxY, cy));
                 placedY.push(cy);
                 drawRoundedPill(ctx, item.x, cy, String(item.val), surfaceBg, item.color, item.color);
             });
@@ -249,7 +376,9 @@ const valueLabelPlugin = {
  * ========================================================================== */
 export function initReportView(handlers) {
     callbacks = handlers || {};
+    ensureV102State();
 
+    // 서브 탭 전환 (주간 / 출결표 / 개인별 누적)
     document.getElementById('reportSubTabBar')?.addEventListener('click', (e) => {
         const btn = e.target.closest('.subtab-btn');
         if (!btn) return;
@@ -257,6 +386,7 @@ export function initReportView(handlers) {
         renderReportView();
     });
 
+    // 1) 주간 보고서 컨트롤
     document.getElementById('reportDateSelect')?.addEventListener('change', (e) => {
         if (e.target.value && callbacks.onDateChange) {
             callbacks.onDateChange(e.target.value);
@@ -293,7 +423,67 @@ export function initReportView(handlers) {
         renderPreviewBox();
     });
 
-    // 마스터 전용 시상 기준 실시간 미리보기 입력 이벤트
+    // 2) 출결표 매트릭스 컨트롤 (아이디어 B)
+    document.getElementById('matrixMetricGroup')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn) return;
+        state.matrixMetric = btn.dataset.metric || 'attendance';
+        renderMatrixView();
+    });
+
+    document.getElementById('matrixRangeSelect')?.addEventListener('change', (e) => {
+        state.matrixRange = e.target.value || 'recent_8';
+        renderMatrixView();
+    });
+
+    document.getElementById('matrixDivisionFilter')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn) return;
+        state.matrixDivision = btn.dataset.division || '전체';
+        state.matrixClassId = '전체';
+        renderMatrixView();
+    });
+
+    document.getElementById('matrixClassFilter')?.addEventListener('change', (e) => {
+        state.matrixClassId = e.target.value || '전체';
+        if (state.matrixClassId !== '전체') {
+            const info = getEffectiveClassInfo(state.matrixClassId);
+            if (info) state.matrixDivision = info.division;
+        }
+        renderMatrixView();
+    });
+
+    document.getElementById('matrixSearchInput')?.addEventListener('input', (e) => {
+        state.matrixSearch = e.target.value;
+        renderMatrixView();
+    });
+
+    document.getElementById('matrixAbsentOnlyToggle')?.addEventListener('change', (e) => {
+        state.matrixAbsentOnly = e.target.checked;
+        renderMatrixView();
+    });
+
+    document.getElementById('matrixShowInactiveToggle')?.addEventListener('change', (e) => {
+        state.matrixShowInactive = e.target.checked;
+        renderMatrixView();
+    });
+
+    document.getElementById('btnExportMatrixCsv')?.addEventListener('click', exportMatrixCsv);
+
+    // 출결표 이름/셀 클릭 → 개인 타임라인 모달 (아이디어 A 연계)
+    document.getElementById('matrixTableContainer')?.addEventListener('click', (e) => {
+        const cellBtn = e.target.closest('.mx-cell-btn');
+        if (cellBtn) {
+            openStudentHistoryModal(cellBtn.dataset.memberId, cellBtn.dataset.date || '');
+            return;
+        }
+        const studentBtn = e.target.closest('.mx-student-btn');
+        if (studentBtn) {
+            openStudentHistoryModal(studentBtn.dataset.memberId, '');
+        }
+    });
+
+    // 3) 마스터 전용 시상 기준 실시간 미리보기
     const bindDraftUpdate = () => {
         if (!isMaster()) return;
         const cutoff = document.getElementById('cfgCutoffDate')?.value || DEFAULT_AWARD_CONFIG.cutoff_date;
@@ -332,6 +522,7 @@ export function initReportView(handlers) {
         }
     });
 
+    // 4) 개인별 누적 · 연말 시상 컨트롤
     document.getElementById('personalPeriodUnitGroup')?.addEventListener('click', (e) => {
         const btn = e.target.closest('.seg-btn');
         if (!btn) return;
@@ -379,21 +570,58 @@ export function initReportView(handlers) {
 
     document.getElementById('btnCopyPersonalStats')?.addEventListener('click', copyPersonalStatsText);
     document.getElementById('btnExportPersonalCsv')?.addEventListener('click', exportPersonalStatsCsv);
+
+    // 개인별 누적 행 클릭 → 개인 출결 타임라인 모달 (아이디어 A)
+    document.getElementById('personalStatsList')?.addEventListener('click', (e) => {
+        const row = e.target.closest('.pstat-row[data-member-id]');
+        if (!row) return;
+        openStudentHistoryModal(row.dataset.memberId, '');
+    });
+
+    // 5) 개인 출결 타임라인 모달 이벤트 (아이디어 A)
+    document.getElementById('btnCloseHistoryModal')?.addEventListener('click', closeStudentHistoryModal);
+    document.getElementById('btnCloseHistoryFooter')?.addEventListener('click', closeStudentHistoryModal);
+    document.getElementById('studentHistoryModal')?.addEventListener('click', (e) => {
+        if (e.target.id === 'studentHistoryModal') closeStudentHistoryModal();
+    });
+
+    document.getElementById('historyFilterGroup')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('.seg-btn');
+        if (!btn) return;
+        historyModalFilter = btn.dataset.hfilter === 'issues' ? 'issues' : 'all';
+        historyModalFocusDate = '';
+        renderStudentHistoryModal();
+    });
+
+    document.getElementById('historyIncludeBreakToggle')?.addEventListener('change', (e) => {
+        historyModalIncludeBreak = e.target.checked;
+        renderStudentHistoryModal();
+    });
+
+    document.getElementById('btnCopyStudentHistory')?.addEventListener('click', copyStudentHistoryText);
 }
 
 /* ============================================================================
  * 메인 렌더 진입점
  * ========================================================================== */
 export function renderReportView(opts = {}) {
+    ensureV102State();
     const activeSub = state.reportSubTab || 'weekly';
+
     document.querySelectorAll('#reportSubTabBar .subtab-btn').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.subtab === activeSub);
     });
     document.getElementById('reportPanelWeekly')?.classList.toggle('hidden', activeSub !== 'weekly');
+    document.getElementById('reportPanelMatrix')?.classList.toggle('hidden', activeSub !== 'matrix');
     document.getElementById('reportPanelPersonal')?.classList.toggle('hidden', activeSub !== 'personal');
 
     renderWeeklyPanel(opts);
+    renderMatrixView();
     renderPersonalStatsView();
+
+    if (historyModalMemberId) {
+        renderStudentHistoryModal();
+    }
 }
 
 /* ============================================================================
@@ -865,7 +1093,373 @@ function renderReasonBar(r, opts = {}) {
 }
 
 /* ============================================================================
- * B. 개인별 누적 · 연말 시상 집계 엔진 (개근 · 정근 · 암송 · 참빛 · 중도등록)
+ * B. 출결표 (날짜 × 학생 매트릭스 · 아이디어 B)
+ * ========================================================================== */
+function renderMatrixRangeSelect() {
+    const sel = document.getElementById('matrixRangeSelect');
+    if (!sel) return;
+
+    const years = getAvailableYears();
+    const options = [
+        { value: 'recent_8', label: '최근 8주' },
+        { value: 'recent_13', label: '최근 13주 (1분기)' }
+    ];
+    years.forEach((y) => {
+        options.push({ value: `${y}-Q1`, label: `${y}년 1분기 (1~3월)` });
+        options.push({ value: `${y}-Q2`, label: `${y}년 2분기 (4~6월)` });
+        options.push({ value: `${y}-Q3`, label: `${y}년 3분기 (7~9월)` });
+        options.push({ value: `${y}-Q4`, label: `${y}년 4분기 (10~12월)` });
+    });
+    options.push({ value: 'all', label: '전체 누적' });
+
+    const valid = new Set(options.map((o) => o.value));
+    if (!valid.has(state.matrixRange)) state.matrixRange = 'recent_8';
+
+    sel.innerHTML = options
+        .map((o) => `<option value="${esc(o.value)}" ${o.value === state.matrixRange ? 'selected' : ''}>${esc(o.label)}</option>`)
+        .join('');
+
+    const found = options.find((o) => o.value === state.matrixRange);
+    return found ? found.label : state.matrixRange;
+}
+
+function renderMatrixFilters() {
+    document.querySelectorAll('#matrixMetricGroup .seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.metric === state.matrixMetric);
+    });
+
+    document.querySelectorAll('#matrixDivisionFilter .seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.division === state.matrixDivision);
+    });
+
+    const sel = document.getElementById('matrixClassFilter');
+    if (sel) {
+        const classes = (state.classes || []).filter(
+            (c) => state.matrixDivision === '전체' || c.division === state.matrixDivision
+        );
+        const opts = ['<option value="전체">전체 분반</option>'];
+        classes.forEach((c) => {
+            opts.push(`<option value="${esc(c.class_id)}" ${state.matrixClassId === c.class_id ? 'selected' : ''}>${esc(c.name)}</option>`);
+        });
+        sel.innerHTML = opts.join('');
+    }
+}
+
+function renderMatrixLegend(metric) {
+    const el = document.getElementById('matrixLegendBar');
+    if (!el) return;
+
+    let itemsHtml = '';
+    if (metric === 'memorization') {
+        itemsHtml = `
+      <span class="matrix-legend-chip"><span class="mx-sym is-mem">O</span> 암송 완료</span>
+      <span class="matrix-legend-chip"><span class="mx-sym is-empty">·</span> 미완료</span>
+    `;
+    } else if (metric === 'chamvit') {
+        itemsHtml = `
+      <span class="matrix-legend-chip"><span class="mx-sym is-chamvit">O</span> 참빛 완료</span>
+      <span class="matrix-legend-chip"><span class="mx-sym is-empty">·</span> 미완료</span>
+    `;
+    } else {
+        itemsHtml = `
+      <span class="matrix-legend-chip"><span class="mx-sym is-present">●</span> 정시</span>
+      <span class="matrix-legend-chip"><span class="mx-sym is-late">▲</span> 지각</span>
+      <span class="matrix-legend-chip"><span class="mx-sym is-absent">✕</span> 결석</span>
+      <span class="matrix-legend-chip"><span class="mx-sym is-empty">·</span> 미체크/미등록</span>
+    `;
+    }
+
+    el.innerHTML = `
+    <div class="matrix-legend-items">${itemsHtml}</div>
+    <span class="muted" style="margin:0;">칸 클릭 시 개인 상세 타임라인 열림</span>
+  `;
+}
+
+function renderMatrixView() {
+    ensureV102State();
+    const rangeLabel = renderMatrixRangeSelect();
+    renderMatrixFilters();
+
+    const metric = state.matrixMetric || 'attendance';
+    renderMatrixLegend(metric);
+
+    const container = document.getElementById('matrixTableContainer');
+    const badgeEl = document.getElementById('matrixPeriodBadge');
+    if (!container) return;
+
+    const { byMember } = buildCompactLogIndex();
+    const allRegularSessions = getRealizedSessions({ includeNonRegular: false });
+    let targetSessions = [...allRegularSessions];
+
+    if (state.matrixRange === 'recent_8') {
+        targetSessions = targetSessions.slice(-8);
+    } else if (state.matrixRange === 'recent_13') {
+        targetSessions = targetSessions.slice(-13);
+    } else if (/^\d{4}-Q[1-4]$/.test(state.matrixRange)) {
+        targetSessions = targetSessions.filter((s) => getQuarter(s.session_id) === state.matrixRange);
+    }
+
+    if (badgeEl) badgeEl.textContent = `${rangeLabel} · ${targetSessions.length}회`;
+
+    if (targetSessions.length === 0) {
+        lastMatrixExport = { dates: [], rows: [], metric, rangeLabel };
+        container.innerHTML = '<div style="padding:18px;" class="muted">선택한 구간에 기록된 정규 예배가 없습니다.</div>';
+        return;
+    }
+
+    // 학생 목록 필터링 & 분반 순 정렬
+    const filteredMembers = (state.members || [])
+        .filter((m) => {
+            if (!state.matrixShowInactive && (!m.active || m.group_status !== '활동')) return false;
+            if (state.matrixDivision !== '전체' && m.division !== state.matrixDivision) return false;
+            if (state.matrixClassId !== '전체' && m.class_id !== state.matrixClassId) return false;
+            if (!matchesKoreanQuery(m.name, state.matrixSearch)) return false;
+
+            if (state.matrixAbsentOnly) {
+                const mLogs = byMember[m.member_id] || {};
+                const joinedAt = m.joined_at || CONFIG.REGIME_START_DATE;
+                const hasAbsent = targetSessions.some((s) => {
+                    if (s.session_id < joinedAt) return false;
+                    const log = mLogs[s.session_id];
+                    return (log && log.status === '결석') || (!log && Boolean(s.finalized_at));
+                });
+                if (!hasAbsent) return false;
+            }
+            return true;
+        })
+        .sort((a, b) => {
+            const oa = Number(a.sort_order) || 999;
+            const ob = Number(b.sort_order) || 999;
+            if (oa !== ob) return oa - ob;
+            return a.name.localeCompare(b.name, 'ko');
+        });
+
+    if (filteredMembers.length === 0) {
+        lastMatrixExport = { dates: targetSessions, rows: [], metric, rangeLabel };
+        container.innerHTML = '<div style="padding:18px;" class="muted">조건에 맞는 학생이 없습니다.</div>';
+        return;
+    }
+
+    // 날짜별 합계 집계
+    const colTotals = targetSessions.map(() => 0);
+
+    const theadCols = targetSessions.map((s) => {
+        const md = s.session_id.slice(5).replace('-', '/');
+        const dayKo = getDayOfWeekKo(s.session_id);
+        return `<th class="mx-date-th">${esc(md)}<span class="mx-date-day">(${esc(dayKo)})</span></th>`;
+    }).join('');
+
+    const sumHeaderLabel = metric === 'memorization' ? '암송합' : (metric === 'chamvit' ? '참빛합' : '출석/결석');
+
+    const exportRows = [];
+
+    const tbodyHtml = filteredMembers.map((m) => {
+        const cInfo = getEffectiveClassInfo(m.class_id);
+        const mLogs = byMember[m.member_id] || {};
+        const joinedAt = m.joined_at || CONFIG.REGIME_START_DATE;
+        const streak = computeRecentAbsentStreak(m, allRegularSessions, byMember);
+
+        let presentCnt = 0;
+        let absentCnt = 0;
+        let memCnt = 0;
+        let chamCnt = 0;
+        const csvCells = [];
+
+        const cellsHtml = targetSessions.map((s, colIdx) => {
+            const sid = s.session_id;
+            const log = mLogs[sid];
+            const beforeJoin = sid < joinedAt;
+
+            if (beforeJoin && !log) {
+                csvCells.push('-');
+                return `<td><button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(sid)} 등록 전"><span class="mx-sym is-empty">-</span></button></td>`;
+            }
+
+            if (metric === 'memorization') {
+                const done = Boolean(log && log.mem);
+                if (done) {
+                    memCnt++;
+                    colTotals[colIdx]++;
+                }
+                csvCells.push(done ? 'O' : 'X');
+                return `
+          <td>
+            <button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(`${m.name} · ${sid} 암송 ${done ? 'O' : 'X'}`)}">
+              <span class="mx-sym ${done ? 'is-mem' : 'is-empty'}">${done ? 'O' : '·'}</span>
+            </button>
+          </td>
+        `;
+            }
+
+            if (metric === 'chamvit') {
+                const done = Boolean(log && log.chamvit);
+                if (done) {
+                    chamCnt++;
+                    colTotals[colIdx]++;
+                }
+                csvCells.push(done ? 'O' : 'X');
+                return `
+          <td>
+            <button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(`${m.name} · ${sid} 참빛 ${done ? 'O' : 'X'}`)}">
+              <span class="mx-sym ${done ? 'is-chamvit' : 'is-empty'}">${done ? 'O' : '·'}</span>
+            </button>
+          </td>
+        `;
+            }
+
+            // 출석 모드
+            const st = log?.status || (s.finalized_at ? '결석' : '');
+            const reasonTxt = [log?.reasonLabel, log?.reasonDetail].filter(Boolean).join('·');
+
+            if (st === '출석') {
+                presentCnt++;
+                colTotals[colIdx]++;
+                csvCells.push('출석');
+                return `
+          <td>
+            <button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(`${m.name} · ${sid} 정시 출석`)}">
+              <span class="mx-sym is-present">●</span>
+            </button>
+          </td>
+        `;
+            }
+
+            if (st === '지각') {
+                presentCnt++;
+                colTotals[colIdx]++;
+                csvCells.push('지각');
+                return `
+          <td>
+            <button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(`${m.name} · ${sid} 지각${reasonTxt ? ' (' + reasonTxt + ')' : ''}`)}">
+              <span class="mx-sym is-late">▲</span>
+            </button>
+          </td>
+        `;
+            }
+
+            if (st === '결석') {
+                absentCnt++;
+                const shortR = log?.reasonLabel || '';
+                csvCells.push(reasonTxt ? `결석(${reasonTxt})` : '결석');
+                return `
+          <td>
+            <button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(`${m.name} · ${sid} 결석${reasonTxt ? ' (' + reasonTxt + ')' : ''}`)}">
+              <span class="mx-sym is-absent">✕</span>
+              ${shortR ? `<span class="mx-sub-reason">${esc(shortR)}</span>` : ''}
+            </button>
+          </td>
+        `;
+            }
+
+            csvCells.push('');
+            return `
+        <td>
+          <button type="button" class="mx-cell-btn" data-member-id="${esc(m.member_id)}" data-date="${esc(sid)}" title="${esc(`${m.name} · ${sid} 미체크`)}">
+            <span class="mx-sym is-empty">·</span>
+          </button>
+        </td>
+      `;
+        }).join('');
+
+        const sumCellTxt = metric === 'memorization'
+            ? `${memCnt}회`
+            : (metric === 'chamvit' ? `${chamCnt}회` : `${presentCnt} / ${absentCnt}`);
+
+        exportRows.push({
+            name: m.name,
+            className: cInfo ? cInfo.name : m.class_id,
+            grade: m.grade || '',
+            streak,
+            cells: csvCells,
+            summary: sumCellTxt
+        });
+
+        return `
+      <tr class="${m.active ? '' : 'row-inactive'}">
+        <td class="mx-col-sticky">
+          <button type="button" class="mx-student-btn" data-member-id="${esc(m.member_id)}">
+            <span class="mx-student-top">
+              <strong>${esc(m.name)}</strong>
+              ${m.grade ? `<span class="tag">${esc(m.grade)}</span>` : ''}
+            </span>
+            <span class="mx-student-sub">
+              <span class="tag ${getClassTagClass(m.class_id)}">${esc(cInfo ? cInfo.short_name : m.class_id)}</span>
+              ${streak >= 2 ? `<span class="tag tag-streak-warn">${streak}주 연속 결석</span>` : ''}
+            </span>
+          </button>
+        </td>
+        ${cellsHtml}
+        <td class="mx-col-sum">${esc(sumCellTxt)}</td>
+      </tr>
+    `;
+    }).join('');
+
+    const tfootCols = colTotals.map((cnt) => `<td>${cnt}명</td>`).join('');
+
+    container.innerHTML = `
+    <table class="matrix-table">
+      <thead>
+        <tr>
+          <th class="mx-col-sticky">학생 · 분반 (${filteredMembers.length}명)</th>
+          ${theadCols}
+          <th class="mx-col-sum">${esc(sumHeaderLabel)}</th>
+        </tr>
+      </thead>
+      <tbody>${tbodyHtml}</tbody>
+      <tfoot>
+        <tr>
+          <td class="mx-col-sticky">날짜별 합계</td>
+          ${tfootCols}
+          <td class="mx-col-sum">${targetSessions.length}회</td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+
+    lastMatrixExport = { dates: targetSessions, rows: exportRows, metric, rangeLabel };
+}
+
+function exportMatrixCsv() {
+    if (!lastMatrixExport.rows.length || !lastMatrixExport.dates.length) {
+        if (callbacks.onToast) callbacks.onToast('내보낼 출결표 데이터가 없습니다.');
+        return;
+    }
+
+    const metricName = lastMatrixExport.metric === 'memorization'
+        ? '암송'
+        : (lastMatrixExport.metric === 'chamvit' ? '참빛' : '출석');
+
+    const headers = [
+        '이름', '분반', '학년', '연속결석',
+        ...lastMatrixExport.dates.map((s) => `${s.session_id}(${getDayOfWeekKo(s.session_id)})`),
+        '요약'
+    ];
+    const csvRows = [headers.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')];
+
+    lastMatrixExport.rows.forEach((r) => {
+        const cols = [
+            r.name,
+            r.className,
+            r.grade,
+            r.streak >= 2 ? `${r.streak}주 연속` : '',
+            ...r.cells,
+            r.summary
+        ].map((v) => `"${String(v).replace(/"/g, '""')}"`);
+        csvRows.push(cols.join(','));
+    });
+
+    const blob = new Blob(['\uFEFF' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const link = document.createElement('a');
+    link.download = `중고등부_출결표_${metricName}_${state.matrixRange || 'all'}.csv`;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    URL.revokeObjectURL(link.href);
+
+    if (callbacks.onToast) callbacks.onToast(`출결표(${metricName}) CSV 파일이 저장되었습니다.`);
+}
+
+/* ============================================================================
+ * C. 개인별 누적 · 연말 시상 집계 엔진 (개근 · 정근 · 암송 · 참빛 · 연속결석)
  * ========================================================================== */
 function getActiveAwardConfig() {
     return isMaster() ? (state.awardConfigDraft || DEFAULT_AWARD_CONFIG) : (state.awardConfig || DEFAULT_AWARD_CONFIG);
@@ -1075,97 +1669,73 @@ function computePersonalStats() {
     const cfg = getActiveAwardConfig();
     const cutoffDate = cfg.cutoff_date || '2027-12-26';
 
-    const loggedSessionIds = new Set();
-    (state.allLogsCompact || []).forEach((item) => {
-        if (item && item[0]) loggedSessionIds.add(item[0]);
-    });
+    const { byMember } = buildCompactLogIndex();
+    const allRegularUpToCutoff = getRealizedSessions({ includeNonRegular: false, cutoffDate });
 
-    const matchedSessions = (state.sessions || []).filter((s) => {
+    const matchedSessions = allRegularUpToCutoff.filter((s) => {
         const sid = s.session_id;
-        if (!sid || sid < CONFIG.REGIME_START_DATE || sid > cutoffDate) return false;
-        if (!s.count_in_rate) return false;
-        if (!s.finalized_at && !loggedSessionIds.has(sid)) return false;
-
         if (unit === 'year') return sid.slice(0, 4) === val;
         if (unit === 'quarter') return getQuarter(sid) === val;
         return sid.slice(0, 7) === val;
-    }).sort((a, b) => a.session_id.localeCompare(b.session_id));
+    });
 
-    const validSessionIds = new Set(matchedSessions.map((s) => s.session_id));
     const validDatesList = matchedSessions.map((s) => s.session_id);
     const totalSessions = validDatesList.length;
     const firstSessionDate = totalSessions > 0 ? validDatesList[0] : getPeriodStartFallback(unit, val);
 
-    const memberMap = {};
-    (state.members || []).forEach((m) => { memberMap[m.member_id] = m; });
-
-    const bucket = {};
-    (state.allLogsCompact || []).forEach((item) => {
-        const [sid, mid, status, memFlag, chamvitFlag] = item;
-        if (!validSessionIds.has(sid)) return;
-
-        if (!bucket[mid]) {
-            bucket[mid] = {
-                on_time: 0,
-                late: 0,
-                logged_absent: 0,
-                mem: 0,
-                chamvit: 0,
-                since_site: 0
-            };
-        }
-
-        const b = bucket[mid];
-        if (status === '출석') b.on_time++;
-        else if (status === '지각') b.late++;
-        else if (status === '결석') b.logged_absent++;
-
-        if (memFlag === 1 || memFlag === true) b.mem++;
-        if (chamvitFlag === 1 || chamvitFlag === true) b.chamvit++;
-
-        const m = memberMap[mid];
-        const joinedAt = (m && m.joined_at) || CONFIG.REGIME_START_DATE;
-        if ((status === '출석' || status === '지각') && sid >= joinedAt) {
-            b.since_site++;
-        }
-    });
-
     const rows = (state.members || []).map((m) => {
-        const c = bucket[m.member_id] || {
-            on_time: 0,
-            late: 0,
-            logged_absent: 0,
-            mem: 0,
-            chamvit: 0,
-            since_site: 0
-        };
-        const site = c.on_time + c.late;
+        const mLogs = byMember[m.member_id] || {};
         const joinedAt = m.joined_at || CONFIG.REGIME_START_DATE;
+
+        let onTime = 0;
+        let late = 0;
+        let loggedAbsent = 0;
+        let mem = 0;
+        let chamvit = 0;
+        let sinceSite = 0;
+
+        validDatesList.forEach((sid) => {
+            const log = mLogs[sid];
+            if (!log) return;
+            if (log.status === '출석') onTime++;
+            else if (log.status === '지각') late++;
+            else if (log.status === '결석') loggedAbsent++;
+
+            if (log.mem) mem++;
+            if (log.chamvit) chamvit++;
+            if ((log.status === '출석' || log.status === '지각') && sid >= joinedAt) {
+                sinceSite++;
+            }
+        });
+
+        const site = onTime + late;
         const isMidYear = joinedAt > firstSessionDate;
 
         const sinceTotal = validDatesList.filter((d) => d >= joinedAt).length;
-        const sinceSite = Math.min(c.since_site, sinceTotal);
-        const sinceAbsent = Math.max(0, sinceTotal - sinceSite);
-        const sinceRate = sinceTotal > 0 ? sinceSite / sinceTotal : 0;
+        const clampedSinceSite = Math.min(sinceSite, sinceTotal);
+        const sinceAbsent = Math.max(0, sinceTotal - clampedSinceSite);
+        const sinceRate = sinceTotal > 0 ? clampedSinceSite / sinceTotal : 0;
 
         const effAbsent = Math.max(0, totalSessions - site);
         const rate = totalSessions > 0 ? site / totalSessions : 0;
+        const recentStreak = computeRecentAbsentStreak(m, allRegularUpToCutoff, byMember);
 
         const baseRow = {
             ...m,
-            on_time: c.on_time,
-            late: c.late,
+            on_time: onTime,
+            late,
             site,
-            logged_absent: c.logged_absent,
+            logged_absent: loggedAbsent,
             eff_absent: effAbsent,
             display_absent: isMidYear ? sinceAbsent : effAbsent,
-            mem: c.mem,
-            chamvit: c.chamvit,
+            mem,
+            chamvit,
             rate,
             is_midyear: isMidYear,
             since_total: sinceTotal,
-            since_site: sinceSite,
-            since_rate: sinceRate
+            since_site: clampedSinceSite,
+            since_rate: sinceRate,
+            recent_streak: recentStreak
         };
 
         baseRow.award_tier = evaluateAwardTier(baseRow, totalSessions, cfg);
@@ -1256,7 +1826,7 @@ function renderPersonalStatsView() {
 
     const infoEl = document.getElementById('personalSessionInfo');
     if (infoEl) {
-        infoEl.textContent = `${periodLabel} (~${cfg.cutoff_date}) · 정규 예배 ${totalSessions}회 기준 · 중도 등록 학생은 등록일 이후 출석률 별도 참고`;
+        infoEl.textContent = `${periodLabel} (~${cfg.cutoff_date}) · 정규 예배 ${totalSessions}회 기준 · 학생을 누르면 날짜별 상세 이력이 열립니다.`;
     }
 
     const awardPool = rows.filter((m) => state.personalShowInactive || (m.active && m.group_status === '활동'));
@@ -1327,7 +1897,7 @@ function renderPersonalStatsView() {
     const headerHtml = `
     <div class="pstat-header">
       <span>순위</span>
-      <span class="pstat-col-name">이름 · 분반 · 시상</span>
+      <span class="pstat-col-name">이름 · 분반 · 시상 (클릭 시 이력)</span>
       <span>정시</span>
       <span>지각</span>
       <span>출석합</span>
@@ -1353,12 +1923,16 @@ function renderPersonalStatsView() {
             awardTagHtml = `<span class="tag tag-award-midyear">중도등록(${esc(md)})</span>`;
         }
 
-        const midRateHtml = m.is_midyear
-            ? `<span class="pstat-midyear-rate">등록후 ${(m.since_rate * 100).toFixed(1)}% (${m.since_site}/${m.since_total})</span>`
+        const streakTagHtml = m.recent_streak >= 2
+            ? `<span class="tag tag-streak-warn">${m.recent_streak}주 연속 결석</span>`
             : '';
 
+        const midRateHtml = m.is_midyear
+            ? `<span class="pstat-midyear-rate">등록후 ${(m.since_rate * 100).toFixed(1)}% (${m.since_site}/${m.since_total})</span>`
+            : '<span class="pstat-history-cue">이력 ▸</span>';
+
         return `
-      <div class="pstat-row ${m.active ? '' : 'is-inactive'}">
+      <div class="pstat-row is-clickable ${m.active ? '' : 'is-inactive'}" data-member-id="${esc(m.member_id)}" role="button" tabindex="0">
         <div class="pstat-top-mobile">
           <span class="pstat-rank ${rank <= 3 ? 'rank-top' : ''}">${rank}</span>
           <div class="pstat-identity">
@@ -1366,6 +1940,7 @@ function renderPersonalStatsView() {
             <span class="tag ${getClassTagClass(m.class_id)}">${esc(cInfo ? cInfo.name : m.class_id)}</span>
             ${m.grade ? `<span class="tag">${esc(m.grade)}</span>` : ''}
             ${awardTagHtml}
+            ${streakTagHtml}
             ${m.group_status !== '활동' ? `<span class="tag tag-sub">${esc(m.group_status)}</span>` : ''}
           </div>
           <div class="pstat-rate-wrap">
@@ -1388,6 +1963,239 @@ function renderPersonalStatsView() {
     listEl.innerHTML = headerHtml + rowsHtml;
 }
 
+/* ============================================================================
+ * D. 개인별 출결 타임라인 모달 (아이디어 A — 모바일·PC 공용)
+ * ========================================================================== */
+function openStudentHistoryModal(memberId, focusDate = '') {
+    if (!memberId) return;
+    historyModalMemberId = memberId;
+    historyModalFocusDate = focusDate || '';
+    historyModalFilter = 'all';
+
+    if (focusDate) {
+        const ses = (state.sessions || []).find((s) => s.session_id === focusDate);
+        historyModalIncludeBreak = Boolean(ses && !ses.count_in_rate);
+    } else {
+        historyModalIncludeBreak = false;
+    }
+
+    const breakChk = document.getElementById('historyIncludeBreakToggle');
+    if (breakChk) breakChk.checked = historyModalIncludeBreak;
+
+    renderStudentHistoryModal();
+
+    const modal = document.getElementById('studentHistoryModal');
+    if (modal) {
+        modal.classList.remove('hidden');
+        modal.setAttribute('aria-hidden', 'false');
+    }
+
+    if (historyModalFocusDate) {
+        requestAnimationFrame(() => {
+            const targetEl = document.querySelector(`#historyTimelineList .ht-row[data-date="${historyModalFocusDate}"]`);
+            if (targetEl) targetEl.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        });
+    }
+}
+
+function closeStudentHistoryModal() {
+    historyModalMemberId = null;
+    historyModalFocusDate = '';
+    const modal = document.getElementById('studentHistoryModal');
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+}
+
+function buildStudentTimelineData(member) {
+    const cfg = getActiveAwardConfig();
+    const { byMember } = buildCompactLogIndex();
+    const mLogs = byMember[member.member_id] || {};
+    const joinedAt = member.joined_at || CONFIG.REGIME_START_DATE;
+
+    const regularSessions = getRealizedSessions({ includeNonRegular: false, cutoffDate: cfg.cutoff_date });
+    const displaySessions = getRealizedSessions({ includeNonRegular: historyModalIncludeBreak, cutoffDate: cfg.cutoff_date });
+
+    let onTime = 0;
+    let late = 0;
+    let absent = 0;
+    let mem = 0;
+    let chamvit = 0;
+
+    regularSessions.forEach((s) => {
+        if (s.session_id < joinedAt) return;
+        const log = mLogs[s.session_id];
+        if (log && log.status === '출석') onTime++;
+        else if (log && log.status === '지각') late++;
+        else if ((log && log.status === '결석') || (!log && s.finalized_at)) absent++;
+
+        if (log && log.mem) mem++;
+        if (log && log.chamvit) chamvit++;
+    });
+
+    const streak = computeRecentAbsentStreak(member, regularSessions, byMember);
+
+    // 최신 주일이 위로 오도록 내림차순
+    const entries = [...displaySessions].reverse().map((s) => {
+        const log = mLogs[s.session_id] || null;
+        const beforeJoin = s.session_id < joinedAt;
+        let status = log?.status || '';
+        if (!status && s.count_in_rate && s.finalized_at && !beforeJoin) {
+            status = '결석';
+        }
+        return {
+            session_id: s.session_id,
+            day_ko: getDayOfWeekKo(s.session_id),
+            session_type: s.session_type || '정규',
+            count_in_rate: Boolean(s.count_in_rate),
+            event_note: s.event_note || '',
+            finalized_at: s.finalized_at || '',
+            before_join: beforeJoin,
+            status,
+            mem: Boolean(log?.mem),
+            chamvit: Boolean(log?.chamvit),
+            reasonLabel: log?.reasonLabel || '',
+            reasonDetail: log?.reasonDetail || ''
+        };
+    });
+
+    return {
+        cfg,
+        streak,
+        summary: { site: onTime + late, onTime, late, absent, mem, chamvit },
+        entries
+    };
+}
+
+function renderStudentHistoryModal() {
+    const member = (state.members || []).find((m) => m.member_id === historyModalMemberId);
+    if (!member) return;
+
+    const cInfo = getEffectiveClassInfo(member.class_id);
+    const { streak, summary, entries } = buildStudentTimelineData(member);
+
+    const titleEl = document.getElementById('historyModalTitle');
+    if (titleEl) titleEl.textContent = `${member.name} 출결 타임라인`;
+
+    const metaEl = document.getElementById('historyModalMeta');
+    if (metaEl) {
+        metaEl.innerHTML = `
+      <span class="tag ${getClassTagClass(member.class_id)}">${esc(cInfo ? cInfo.name : member.class_id)}</span>
+      ${member.grade ? `<span class="tag">${esc(member.grade)}</span>` : ''}
+      <span class="tag">등록 ${esc(member.joined_at || CONFIG.REGIME_START_DATE)}</span>
+      ${member.group_status !== '활동' ? `<span class="tag tag-sub">${esc(member.group_status)}</span>` : ''}
+    `;
+    }
+
+    const streakEl = document.getElementById('historyStreakAlert');
+    if (streakEl) {
+        if (streak >= 2) {
+            streakEl.classList.remove('hidden');
+            streakEl.innerHTML = `<strong>심방 필요 알림:</strong> 최근 <strong>${streak}주 연속 결석</strong> 중입니다. 담당 분반 선생님(${esc(formatTeacherShort(cInfo?.teacher_name))}) 확인을 권장합니다.`;
+        } else {
+            streakEl.classList.add('hidden');
+        }
+    }
+
+    const stripEl = document.getElementById('historySummaryStrip');
+    if (stripEl) {
+        stripEl.innerHTML = `
+      <div class="history-kpi k-site"><span>출석합</span><strong>${summary.site}</strong></div>
+      <div class="history-kpi k-ontime"><span>정시</span><strong>${summary.onTime}</strong></div>
+      <div class="history-kpi k-late"><span>지각</span><strong>${summary.late}</strong></div>
+      <div class="history-kpi k-absent"><span>결석</span><strong>${summary.absent}</strong></div>
+      <div class="history-kpi k-mem"><span>암송</span><strong>${summary.mem}</strong></div>
+      <div class="history-kpi k-chamvit"><span>참빛</span><strong>${summary.chamvit}</strong></div>
+    `;
+    }
+
+    document.querySelectorAll('#historyFilterGroup .seg-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.hfilter === historyModalFilter);
+    });
+
+    const filteredEntries = entries.filter((e) => {
+        if (e.before_join && !e.status) return false;
+        if (historyModalFilter === 'issues') {
+            return e.status === '결석' || e.status === '지각';
+        }
+        return true;
+    });
+
+    const listEl = document.getElementById('historyTimelineList');
+    if (!listEl) return;
+
+    if (filteredEntries.length === 0) {
+        listEl.innerHTML = '<div class="muted" style="padding:12px 4px;">표시할 출결 기록이 없습니다.</div>';
+        return;
+    }
+
+    listEl.innerHTML = filteredEntries.map((e) => {
+        const dateDot = e.session_id.replace(/-/g, '.');
+        const isFocused = historyModalFocusDate && e.session_id === historyModalFocusDate;
+        const rowCls = e.status === '결석' ? 'is-absent' : (e.status === '지각' ? 'is-late' : '');
+
+        let statusPillHtml = '<span class="ht-status-pill st-unmarked">미체크</span>';
+        if (!e.count_in_rate && !e.status) {
+            statusPillHtml = `<span class="ht-status-pill st-unmarked">${esc(e.session_type)}</span>`;
+        } else if (e.status === '출석') {
+            statusPillHtml = '<span class="ht-status-pill st-present">정시</span>';
+        } else if (e.status === '지각') {
+            statusPillHtml = '<span class="ht-status-pill st-late">지각</span>';
+        } else if (e.status === '결석') {
+            statusPillHtml = '<span class="ht-status-pill st-absent">결석</span>';
+        }
+
+        const reasonParts = [e.reasonLabel, e.reasonDetail].filter(Boolean);
+        const noteLine = reasonParts.length
+            ? `<div class="ht-reason-line">사유 · 메모: ${esc(reasonParts.join(' — '))}</div>`
+            : (e.event_note ? `<div class="ht-reason-line">일정 비고: ${esc(e.event_note)}</div>` : '');
+
+        return `
+      <div class="ht-row ${rowCls} ${isFocused ? 'is-focused' : ''}" data-date="${esc(e.session_id)}">
+        <div class="ht-row-top">
+          <span class="ht-date">${esc(dateDot)} (${esc(e.day_ko)})${!e.count_in_rate ? ` · ${esc(e.session_type)}` : ''}</span>
+          <div class="ht-badges">
+            ${statusPillHtml}
+            <span class="ht-act-pill ${e.mem ? 'on-mem' : ''}">암송 ${e.mem ? 'O' : 'X'}</span>
+            <span class="ht-act-pill ${e.chamvit ? 'on-chamvit' : ''}">참빛 ${e.chamvit ? 'O' : 'X'}</span>
+          </div>
+        </div>
+        ${noteLine}
+      </div>
+    `;
+    }).join('');
+}
+
+function copyStudentHistoryText() {
+    const member = (state.members || []).find((m) => m.member_id === historyModalMemberId);
+    if (!member) return;
+
+    const cInfo = getEffectiveClassInfo(member.class_id);
+    const { streak, summary, entries } = buildStudentTimelineData(member);
+    const lines = [
+        `[${member.name} (${cInfo ? cInfo.name : member.class_id}${member.grade ? '/' + member.grade : ''}) 출결 이력]`,
+        `누적: 출석 ${summary.site}회(정시 ${summary.onTime}·지각 ${summary.late}) / 결석 ${summary.absent}회 / 암송 ${summary.mem}회 / 참빛 ${summary.chamvit}회`
+    ];
+    if (streak >= 2) {
+        lines.push(`※ 최근 ${streak}주 연속 결석 중`);
+    }
+    lines.push('');
+
+    entries.forEach((e) => {
+        if (e.before_join && !e.status) return;
+        const st = e.status || (e.count_in_rate ? '미체크' : e.session_type);
+        const reasonParts = [e.reasonLabel, e.reasonDetail].filter(Boolean);
+        const reasonStr = reasonParts.length ? ` (${reasonParts.join(' - ')})` : '';
+        lines.push(`- ${e.session_id.replace(/-/g, '.')}(${e.day_ko}): ${st}${reasonStr} | 암송 ${e.mem ? 'O' : 'X'} · 참빛 ${e.chamvit ? 'O' : 'X'}`);
+    });
+
+    copyText(lines.join('\n'), `${member.name} 학생 출결 이력이 복사되었습니다.`);
+}
+
+/* ============================================================================
+ * E. 시상 집계 복사 · CSV · PNG 저장
+ * ========================================================================== */
 function getCurrentPeriodLabel() {
     const options = getPeriodOptionsForUnit(state.personalPeriodUnit || 'year');
     const found = options.find((o) => o.value === state.personalPeriodValue);
@@ -1476,9 +2284,6 @@ function exportPersonalStatsCsv() {
     if (callbacks.onToast) callbacks.onToast('개인별 시상 집계 CSV 파일이 저장되었습니다.');
 }
 
-/* ============================================================================
- * C. 공통 유틸 (클립보드 복사 · PNG 캡처 저장)
- * ========================================================================== */
 async function copyText(text, successMsg) {
     if (!text) return;
     try {
