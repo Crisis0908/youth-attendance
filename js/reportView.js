@@ -1524,6 +1524,7 @@ function renderMatrixView() {
             <span class="mx-student-sub">
               <span class="tag ${getClassTagClass(m.class_id)}">${esc(cInfo ? cInfo.short_name : m.class_id)}</span>
               ${streak >= 2 ? `<span class="tag tag-streak-warn" title="${streak}주 연속 결석">${streak}주 연속<span class="mx-streak-suffix"> 결석</span></span>` : ''}
+            </span>
           </button>
         </td>
         ${cellsHtml}

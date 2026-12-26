@@ -17,7 +17,7 @@ import {
     getRememberCode,
     setAccessCode,
     setGasUrl
-} from './api.js?v=1.0.5';
+} from './api.js?v=1.0.6';
 import {
     DEFAULT_AWARD_CONFIG,
     applyBootstrapData,

@@ -2888,3 +2888,41 @@ body {
     border-color: rgba(110, 231, 183, 0.65);
     color: #ffffff;
 }
+
+/* ============================================================================
+ * 15. 출결표(매트릭스) 학생 행 높이 일괄 통일 (하단 총계 tfoot 제외)
+ * ========================================================================== */
+.matrix-table tbody td {
+    height: 58px;
+    box-sizing: border-box;
+}
+
+.mx-student-top,
+.mx-student-sub {
+    flex-wrap: nowrap;
+}
+
+@media (max-width: 680px) {
+    .matrix-table .mx-col-sticky {
+        min-width: 130px;
+        max-width: 152px;
+        padding: 5px 8px;
+    }
+
+    .matrix-table tbody td {
+        height: 56px;
+    }
+
+    .mx-streak-suffix {
+        display: none;
+    }
+
+    .mx-student-sub .tag {
+        font-size: 0.67rem;
+        padding: 1.5px 5px;
+    }
+
+    .mx-cell-btn {
+        min-height: 40px;
+    }
+}
