@@ -2890,11 +2890,18 @@ body {
 }
 
 /* ============================================================================
- * 15. 출결표(매트릭스) 학생 행 높이 일괄 통일 (하단 총계 tfoot 제외)
+ * 15. 출결표(매트릭스) 학생 행 높이 일괄 통일 (하단 총계 tfoot 제외 · v1.0.7)
  * ========================================================================== */
 .matrix-table tbody td {
-    height: 58px;
+    height: 60px;
+    padding-top: 4px;
+    padding-bottom: 4px;
     box-sizing: border-box;
+}
+
+.matrix-table tbody td.mx-col-sticky {
+    padding-top: 4px;
+    padding-bottom: 4px;
 }
 
 .mx-student-top,
@@ -2902,15 +2909,19 @@ body {
     flex-wrap: nowrap;
 }
 
+.mx-sub-reason {
+    line-height: 1.2;
+}
+
 @media (max-width: 680px) {
     .matrix-table .mx-col-sticky {
         min-width: 130px;
         max-width: 152px;
-        padding: 5px 8px;
+        padding: 4px 8px;
     }
 
     .matrix-table tbody td {
-        height: 56px;
+        height: 60px;
     }
 
     .mx-streak-suffix {
@@ -2923,6 +2934,6 @@ body {
     }
 
     .mx-cell-btn {
-        min-height: 40px;
+        min-height: 42px;
     }
 }
