@@ -1,5 +1,6 @@
 /**
- * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 5탭 추이 · 출결표(B) · 연말 시상 · 개인 타임라인(A) (v1.0.4)
+ * 2027 중고등부 출석부 TAB 2: 주간 보고서 · 5탭 추이 · 출결표(B) · 연말 시상 · 개인 타임라인(A) (v1.0.5)
+ * - v1.0.5: 30초 무로딩 자동 갱신 및 탭 전환 시 출결표 가로 스크롤 위치 유지
  */
 import {
     CONFIG,
@@ -31,6 +32,8 @@ let callbacks = {};
 let lastPersonalRows = [];
 let lastPersonalTotalSessions = 0;
 let lastMatrixExport = { dates: [], rows: [], metric: 'attendance', rangeLabel: '' };
+let savedMatrixScrollLeft = 0;
+let isRestoringMatrixScroll = false;
 
 // 모달(아이디어 A) 내부 상태
 let historyModalMemberId = null;
@@ -495,6 +498,14 @@ export function initReportView(handlers) {
     });
 
     document.getElementById('btnExportMatrixCsv')?.addEventListener('click', exportMatrixCsv);
+
+    document.getElementById('matrixTableContainer')?.addEventListener('scroll', (e) => {
+        if (isRestoringMatrixScroll) return;
+        const panel = document.getElementById('reportPanelMatrix');
+        if (panel && !panel.classList.contains('hidden')) {
+            savedMatrixScrollLeft = e.currentTarget.scrollLeft;
+        }
+    }, { passive: true });
 
     document.getElementById('matrixTableContainer')?.addEventListener('click', (e) => {
         const cellBtn = e.target.closest('.mx-cell-btn');
@@ -1312,6 +1323,13 @@ function renderMatrixView() {
     const badgeEl = document.getElementById('matrixPeriodBadge');
     if (!container) return;
 
+    const panel = document.getElementById('reportPanelMatrix');
+    const isMatrixVisible = Boolean(panel && !panel.classList.contains('hidden'));
+    if (isMatrixVisible && container.scrollLeft > 0) {
+        savedMatrixScrollLeft = container.scrollLeft;
+    }
+    const targetScrollLeft = savedMatrixScrollLeft;
+
     const { byMember } = buildCompactLogIndex();
     const allRegularSessions = getRealizedSessions({ includeNonRegular: false });
     let targetSessions = [...allRegularSessions];
@@ -1505,8 +1523,7 @@ function renderMatrixView() {
             </span>
             <span class="mx-student-sub">
               <span class="tag ${getClassTagClass(m.class_id)}">${esc(cInfo ? cInfo.short_name : m.class_id)}</span>
-              ${streak >= 2 ? `<span class="tag tag-streak-warn">${streak}주 연속 결석</span>` : ''}
-            </span>
+              ${streak >= 2 ? `<span class="tag tag-streak-warn" title="${streak}주 연속 결석">${streak}주 연속<span class="mx-streak-suffix"> 결석</span></span>` : ''}
           </button>
         </td>
         ${cellsHtml}
@@ -1536,6 +1553,21 @@ function renderMatrixView() {
       </tfoot>
     </table>
   `;
+
+    if (isMatrixVisible && targetScrollLeft > 0) {
+        isRestoringMatrixScroll = true;
+        const applyScroll = () => {
+            const maxLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+            const clamped = Math.min(targetScrollLeft, maxLeft);
+            container.scrollLeft = clamped;
+            savedMatrixScrollLeft = clamped;
+        };
+        applyScroll();
+        requestAnimationFrame(() => {
+            applyScroll();
+            isRestoringMatrixScroll = false;
+        });
+    }
 
     lastMatrixExport = { dates: targetSessions, rows: exportRows, metric, rangeLabel };
 }

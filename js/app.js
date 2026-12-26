@@ -33,7 +33,7 @@ import {
     initCheckView,
     renderCheckView
 } from './checkView.js?v=1.0.1';
-import { initReportView, renderReportView } from './reportView.js?v=1.0.4';
+import { initReportView, renderReportView } from './reportView.js?v=1.0.5';
 import { initAdminView, openGuestModal, renderAdminView } from './adminView.js?v=1.0.0';
 
 const AUTO_SYNC_INTERVAL_MS = 30000;
