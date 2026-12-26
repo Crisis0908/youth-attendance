@@ -2856,3 +2856,35 @@ body {
         height: 7px;
     }
 }
+
+/* ============================================================================
+ * 14. 무로딩 30초 자동 갱신 헤더 상태 배지 (v1.0.5)
+ * ========================================================================== */
+.sync-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: rgba(241, 245, 249, 0.88);
+    font-size: 0.72rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.sync-status-pill::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #34d399;
+    flex-shrink: 0;
+}
+
+.sync-status-pill.is-updated {
+    background: rgba(16, 185, 129, 0.28);
+    border-color: rgba(110, 231, 183, 0.65);
+    color: #ffffff;
+}

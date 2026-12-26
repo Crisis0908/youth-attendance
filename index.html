@@ -5,7 +5,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
     <title>2027 중고등부 출석부</title>
-    <link rel="manifest" href="./manifest.json?v=1.0.4" />
+    <link rel="manifest" href="./manifest.json?v=1.0.5" />
     <link rel="icon" type="image/png" sizes="48x48" href="./icons/favicon.png" />
     <link rel="shortcut icon" href="./icons/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
@@ -13,7 +13,7 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="stylesheet" href="./css/style.css?v=1.0.4" />
+    <link rel="stylesheet" href="./css/style.css?v=1.0.5" />
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
 </head>
@@ -28,6 +28,7 @@
                 <span id="headerRoleBadge" class="badge badge-muted">미연결</span>
             </div>
             <div class="header-actions">
+                <span id="headerSyncBadge" class="sync-status-pill hidden" title="30초마다 변경 사항을 자동 확인합니다"></span>
                 <button id="btnToggleTheme" class="btn btn-ghost btn-sm" type="button" aria-label="테마 전환">다크 모드</button>
                 <button id="btnRefresh" class="btn btn-ghost btn-sm" type="button">새로고침</button>
                 <button id="btnOpenAuth" class="btn btn-ghost btn-sm" type="button">코드/계정</button>
@@ -954,7 +955,7 @@
     </div>
     <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-    <script type="module" src="./js/app.js?v=1.0.4"></script>
+    <script type="module" src="./js/app.js?v=1.0.5"></script>
 </body>
 
 </html>

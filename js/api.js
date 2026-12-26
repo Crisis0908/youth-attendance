@@ -1,5 +1,6 @@
 /**
- * 2027 중고등부 출석부 API 통신 · 고유 코드 저장소 모듈 (v1.0.0)
+ * 2027 중고등부 출석부 API 통신 · 고유 코드 저장소 모듈 (v1.0.5)
+ * - v1.0.5: 30초 무로딩 자동 갱신용 apiCheckVersion() 추가 · GET 캐시 비활성화
  */
 import { CONFIG } from './config.js?v=1.0.0';
 
@@ -78,7 +79,8 @@ async function requestGet(params, urlOverride) {
     const sep = baseUrl.includes('?') ? '&' : '?';
     const res = await fetch(`${baseUrl}${sep}${qs}`, {
         method: 'GET',
-        redirect: 'follow'
+        redirect: 'follow',
+        cache: 'no-store'
     });
 
     if (!res.ok) {
@@ -136,10 +138,18 @@ async function requestPost(payload, maxRetries = 2) {
 }
 
 /* ============================================================================
- * 엔드포인트 래퍼 (Code.gs v1.0 1:1 매핑)
+ * 엔드포인트 래퍼 (Code.gs v1.2.2 1:1 매핑)
  * ========================================================================== */
 export function apiPing(urlOverride) {
     return requestGet({ action: 'ping' }, urlOverride);
+}
+
+export function apiCheckVersion() {
+    return requestGet({
+        action: 'checkVersion',
+        code: getAccessCode(),
+        _t: String(Date.now())
+    });
 }
 
 export function apiBootstrap(date) {

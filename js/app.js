@@ -1,9 +1,10 @@
 /**
- * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 마감/초기화 제어 (v1.0.1)
+ * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 무로딩 30초 자동 갱신 (v1.0.5)
  */
-import { esc, getDayOfWeekKo, initTheme, toggleTheme } from './config.js?v=1.0.0';
+import { esc, getDayOfWeekKo, initTheme, nowKstStr, toggleTheme } from './config.js?v=1.0.0';
 import {
     apiBootstrap,
+    apiCheckVersion,
     apiFinalizeSession,
     apiPing,
     apiResetSession,
@@ -16,8 +17,9 @@ import {
     getRememberCode,
     setAccessCode,
     setGasUrl
-} from './api.js?v=1.0.0';
+} from './api.js?v=1.0.5';
 import {
+    DEFAULT_AWARD_CONFIG,
     applyBootstrapData,
     getDirtyRecords,
     isMaster,
@@ -34,22 +36,33 @@ import {
 import { initReportView, renderReportView } from './reportView.js?v=1.0.4';
 import { initAdminView, openGuestModal, renderAdminView } from './adminView.js?v=1.0.0';
 
+const AUTO_SYNC_INTERVAL_MS = 30000;
+const VISIBILITY_COOLDOWN_MS = 10000;
+
 let toastTimer = null;
+let syncFlashTimer = null;
+let autoSyncTimer = null;
+
 let isConnected = false;
 let isAuthSubmitting = false;
+let isLoadingActive = false;
+let isSilentChecking = false;
+let autoSyncSupported = true;
+let lastKnownDataVersion = '';
+let lastCheckTs = 0;
 
 function formatTeacherHonorific(user) {
     const raw = String(user?.name || '').trim();
     if (!raw) return '선생님';
     if (raw.endsWith('선생님')) return raw;
     if (user?.role === 'VIEWER' && raw.includes('공용')) {
-        return '선생님';
+        return '임원·보조교사 선생님';
     }
     return `${raw} 선생님`;
 }
 
 /* ============================================================================
- * 공통 UI 헬퍼 (토스트 · 로딩 · 헤더 배지 · 권한별 화면 가시성)
+ * 공통 UI 헬퍼 (토스트 · 로딩 · 헤더 배지 · 동기화 시각 · 권한 가시성)
  * ========================================================================== */
 function showToast(msg) {
     const el = document.getElementById('toast');
@@ -61,6 +74,7 @@ function showToast(msg) {
 }
 
 function setLoading(isLoading, text = '구글 시트 동기화 중...') {
+    isLoadingActive = Boolean(isLoading);
     const el = document.getElementById('loadingOverlay');
     const txt = document.getElementById('loadingText');
     if (txt) txt.textContent = text;
@@ -75,6 +89,7 @@ function updateHeaderRoleBadge(connected) {
     if (!connected || !state.authUser) {
         el.textContent = '미연결';
         el.className = 'badge badge-muted';
+        hideSyncBadge();
         return;
     }
 
@@ -89,6 +104,27 @@ function updateHeaderRoleBadge(connected) {
     } else {
         el.textContent = `${u.assigned_class_name || u.assigned_class_id} · ${honorific}`;
         el.className = 'badge badge-ok';
+    }
+}
+
+function hideSyncBadge() {
+    const el = document.getElementById('headerSyncBadge');
+    if (!el) return;
+    el.classList.add('hidden');
+    el.classList.remove('is-updated');
+}
+
+function updateSyncBadge(justUpdated = false) {
+    const el = document.getElementById('headerSyncBadge');
+    if (!el || !isConnected) return;
+    const hhmm = nowKstStr().slice(11, 16);
+    el.textContent = `자동 ${hhmm}`;
+    el.classList.remove('hidden');
+
+    if (justUpdated) {
+        el.classList.add('is-updated');
+        clearTimeout(syncFlashTimer);
+        syncFlashTimer = setTimeout(() => el.classList.remove('is-updated'), 2400);
     }
 }
 
@@ -131,67 +167,187 @@ function switchTab(tabName, skipRender = false) {
     if (tabName === 'admin') renderAdminView();
 }
 
-function renderAll() {
+function renderAll(renderOpts = {}) {
     applyRoleVisibility();
     if (!isViewer()) renderCheckView();
-    renderReportView();
+    renderReportView(renderOpts);
     if (isMaster()) renderAdminView();
 }
 
 /* ============================================================================
- * 서버 데이터 로드 (인증 오류와 렌더링 오류 완전 격리)
+ * 30초 무로딩 자동 갱신 엔진 (5대 일시정지 안전장치 포함)
+ * ========================================================================== */
+function isAwardDraftDirty() {
+    if (!isMaster()) return false;
+    const a = state.awardConfig || DEFAULT_AWARD_CONFIG;
+    const b = state.awardConfigDraft || DEFAULT_AWARD_CONFIG;
+    return (
+        a.cutoff_date !== b.cutoff_date ||
+        Number(a.perfect_max_late) !== Number(b.perfect_max_late) ||
+        Number(a.regular_max_absent) !== Number(b.regular_max_absent) ||
+        a.regular_late_mode !== b.regular_late_mode ||
+        Number(a.regular_late_per_absent) !== Number(b.regular_late_per_absent)
+    );
+}
+
+function hasOpenModal() {
+    return document.querySelector('.modal-backdrop:not(.hidden)') !== null;
+}
+
+function isEditingFormControl() {
+    const active = document.activeElement;
+    if (!active) return false;
+    const tag = active.tagName;
+    if (tag === 'SELECT' || tag === 'TEXTAREA') return true;
+    if (tag === 'INPUT') {
+        const type = String(active.type || 'text').toLowerCase();
+        return !['checkbox', 'radio', 'button', 'submit'].includes(type);
+    }
+    return false;
+}
+
+function shouldPauseAutoSync(ignoreSilentInFlight = false) {
+    if (!isConnected || !autoSyncSupported) return true;
+    if (!getGasUrl() || !getAccessCode()) return true;
+    if (document.hidden) return true;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    if (isLoadingActive || isAuthSubmitting) return true;
+    if (!ignoreSilentInFlight && isSilentChecking) return true;
+    if (state.dirtyIds.size > 0) return true;
+    if (state.sessionPanelOpen) return true;
+    if (isAwardDraftDirty()) return true;
+    if (hasOpenModal()) return true;
+    if (isEditingFormControl()) return true;
+    return false;
+}
+
+function startAutoSync() {
+    stopAutoSync(false);
+    if (!autoSyncSupported || !isConnected) return;
+    autoSyncTimer = setInterval(() => {
+        runSilentVersionCheck();
+    }, AUTO_SYNC_INTERVAL_MS);
+}
+
+function stopAutoSync(hideBadge = true) {
+    if (autoSyncTimer) {
+        clearInterval(autoSyncTimer);
+        autoSyncTimer = null;
+    }
+    if (hideBadge) hideSyncBadge();
+}
+
+async function runSilentVersionCheck() {
+    if (shouldPauseAutoSync(false)) return;
+    isSilentChecking = true;
+
+    try {
+        const verRes = await apiCheckVersion();
+        lastCheckTs = Date.now();
+        const serverVer = String(verRes.data_version || '');
+
+        if (serverVer && serverVer !== lastKnownDataVersion) {
+            // 통신 도중 사용자가 입력이나 모달을 열었다면 이번 주기는 안전하게 보류
+            if (shouldPauseAutoSync(true)) return;
+            await loadDateData(state.date, { silent: true });
+        } else {
+            updateSyncBadge(false);
+        }
+    } catch (err) {
+        const msg = String(err?.message || '');
+        if (msg.includes('지원하지 않는 GET action')) {
+            autoSyncSupported = false;
+            stopAutoSync(true);
+        } else if (msg.includes('코드') || msg.includes('일치하지')) {
+            stopAutoSync(true);
+            clearAccessCode();
+            updateHeaderRoleBadge(false);
+            showToast(msg);
+            openAuthModal();
+        }
+        // 일시적 네트워크 오류는 사용자 작업을 방해하지 않도록 조용히 무시하고 다음 주기에 재시도
+    } finally {
+        isSilentChecking = false;
+    }
+}
+
+/* ============================================================================
+ * 서버 데이터 로드 (일반 로드 · 무로딩 silent 로드 분리)
  * ========================================================================== */
 async function loadDateData(targetDate, opts = {}) {
+    const isSilent = Boolean(opts.silent);
     let data;
+
     try {
-        setLoading(true, `${targetDate} 출석부 불러오는 중...`);
+        if (!isSilent) {
+            setLoading(true, `${targetDate} 출석부 불러오는 중...`);
+        }
         data = await apiBootstrap(targetDate);
     } catch (err) {
         const errMsg = String(err?.message || '연결에 실패했습니다.');
         if (errMsg.includes('코드') || errMsg.includes('일치하지')) {
+            stopAutoSync(true);
             clearAccessCode();
+            updateHeaderRoleBadge(false);
+            showToast(errMsg);
+            if (!opts.skipOpenModalOnFail) openAuthModal();
+        } else if (!isSilent) {
+            updateHeaderRoleBadge(false);
+            showToast(errMsg);
+            if (!opts.skipOpenModalOnFail) openAuthModal();
         }
-        updateHeaderRoleBadge(false);
-        showToast(errMsg);
-        if (!opts.skipOpenModalOnFail) {
-            openAuthModal();
-        }
-        setLoading(false);
+        if (!isSilent) setLoading(false);
+        return false;
+    }
+
+    // 무로딩 백그라운드 갱신 도중 날짜 변경·입력 시작·모달 오픈이 일어났다면 덮어쓰지 않고 중단
+    if (isSilent && (state.date !== targetDate || shouldPauseAutoSync(true))) {
         return false;
     }
 
     if (opts.codeToCommit) {
         setAccessCode(opts.codeToCommit.code, opts.codeToCommit.remember);
     }
-    closeAuthModal();
+    if (!isSilent) {
+        closeAuthModal();
+    }
 
     try {
         const prevRole = state.authUser?.role || '';
         const restored = applyBootstrapData(data);
+        lastKnownDataVersion = String(data.data_version || lastKnownDataVersion);
+        lastCheckTs = Date.now();
+        autoSyncSupported = true;
         updateHeaderRoleBadge(true);
 
-        if (opts.isFreshLogin || prevRole !== state.authUser?.role) {
+        if (!isSilent && (opts.isFreshLogin || prevRole !== state.authUser?.role)) {
             state.activeTab = isViewer() ? 'report' : 'check';
             switchTab(state.activeTab, true);
         }
 
-        renderAll();
+        renderAll(isSilent ? { noAnim: true } : {});
+        updateSyncBadge(isSilent);
+        startAutoSync();
 
-        const honorific = formatTeacherHonorific(state.authUser);
-        if (restored > 0) {
-            showToast(
-                opts.isFreshLogin
-                    ? `${honorific} 환영합니다! 미저장 기록 ${restored}명을 복원했습니다.`
-                    : `미저장 로컬 기록 ${restored}명을 복원했습니다. [우리 반 저장]을 눌러주세요.`
-            );
-        } else if (opts.isFreshLogin && !opts.suppressAutoWelcome) {
-            showToast(`${honorific} 환영합니다!`);
+        if (!isSilent) {
+            const honorific = formatTeacherHonorific(state.authUser);
+            if (restored > 0) {
+                showToast(
+                    opts.isFreshLogin
+                        ? `${honorific} 환영합니다! 미저장 기록 ${restored}명을 복원했습니다.`
+                        : `미저장 로컬 기록 ${restored}명을 복원했습니다. [우리 반 저장]을 눌러주세요.`
+                );
+            } else if (opts.isFreshLogin && !opts.suppressAutoWelcome) {
+                showToast(`${honorific} 환영합니다!`);
+            }
         }
     } catch (renderErr) {
         console.error('renderAll error:', renderErr);
-        showToast(`화면 표시 중 오류가 발생했습니다: ${renderErr.message}`);
+        if (!isSilent) {
+            showToast(`화면 표시 중 오류가 발생했습니다: ${renderErr.message}`);
+        }
     } finally {
-        setLoading(false);
+        if (!isSilent) setLoading(false);
     }
 
     return true;
@@ -230,7 +386,10 @@ async function syncAttendance() {
 
         const fresh = await apiBootstrap(state.date);
         applyBootstrapData(fresh);
+        lastKnownDataVersion = String(fresh.data_version || lastKnownDataVersion);
+        lastCheckTs = Date.now();
         renderAll();
+        updateSyncBadge(false);
         showToast(
             records.length > 0
                 ? `${records.length}명 출석·암송·참빛 기록이 저장되었습니다.`
@@ -346,8 +505,11 @@ async function finalizeCurrentSession() {
 
         const fresh = await apiBootstrap(state.date);
         applyBootstrapData(fresh);
+        lastKnownDataVersion = String(fresh.data_version || res.data_version || lastKnownDataVersion);
+        lastCheckTs = Date.now();
         state.reportSubTab = 'weekly';
         renderAll();
+        updateSyncBadge(false);
         switchTab('report');
         showToast(`최종 마감 완료 (미체크 자동 결석 ${res.auto_marked_count}명 · Weekly_Summary 기록됨)`);
     } catch (err) {
@@ -408,7 +570,10 @@ async function executeResetSession() {
 
         const fresh = await apiBootstrap(targetDate);
         applyBootstrapData(fresh);
+        lastKnownDataVersion = String(fresh.data_version || res.data_version || lastKnownDataVersion);
+        lastCheckTs = Date.now();
         renderAll();
+        updateSyncBadge(false);
         showToast(`${targetDate} 초기화 완료 (로그 ${res.deleted_logs}건 · 보고서 ${res.deleted_summaries}건 삭제)`);
     } catch (err) {
         showToast(err.message);
@@ -424,7 +589,12 @@ async function handleSaveAwardConfig(draftCfg) {
         const res = await apiSaveAwardConfig(draftCfg);
         state.awardConfig = { ...res.award_config };
         state.awardConfigDraft = { ...res.award_config };
+        if (res.data_version) {
+            lastKnownDataVersion = String(res.data_version);
+            lastCheckTs = Date.now();
+        }
         renderReportView();
+        updateSyncBadge(false);
         showToast('시상 기준과 집계 종료일이 전체 교사 화면에 저장되었습니다.');
     } catch (err) {
         showToast(err.message);
@@ -504,6 +674,7 @@ function initApp() {
     });
 
     document.getElementById('btnClearSavedCode')?.addEventListener('click', () => {
+        stopAutoSync(true);
         clearAccessCode();
         const input = document.getElementById('inputAccessCode');
         if (input) input.value = '';
@@ -616,6 +787,17 @@ function initApp() {
         onDataChanged: renderAll,
         setLoading,
         onToast: showToast
+    });
+
+    // 백그라운드 복귀 및 네트워크 복구 시 즉시 무로딩 변경 확인
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && isConnected && Date.now() - lastCheckTs >= VISIBILITY_COOLDOWN_MS) {
+            runSilentVersionCheck();
+        }
+    });
+
+    window.addEventListener('online', () => {
+        if (isConnected) runSilentVersionCheck();
     });
 
     window.addEventListener('beforeunload', (e) => {
