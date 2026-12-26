@@ -1,5 +1,5 @@
 /**
- * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 무로딩 30초 자동 갱신 (v1.0.5)
+ * 2027 중고등부 출석부 메인 진입점 · 권한 라우팅 · 무로딩 30초 자동 갱신 · 1탭 강제 최신화 (v1.0.8)
  */
 import { esc, getDayOfWeekKo, initTheme, nowKstStr, toggleTheme } from './config.js?v=1.0.0';
 import {
@@ -38,6 +38,7 @@ import { initAdminView, openGuestModal, renderAdminView } from './adminView.js?v
 
 const AUTO_SYNC_INTERVAL_MS = 30000;
 const VISIBILITY_COOLDOWN_MS = 10000;
+const REFRESH_CTX_KEY = 'ym_2027_refresh_ctx';
 
 let toastTimer = null;
 let syncFlashTimer = null;
@@ -47,6 +48,7 @@ let isConnected = false;
 let isAuthSubmitting = false;
 let isLoadingActive = false;
 let isSilentChecking = false;
+let isIntentionalReload = false;
 let autoSyncSupported = true;
 let lastKnownDataVersion = '';
 let lastCheckTs = 0;
@@ -175,6 +177,70 @@ function renderAll(renderOpts = {}) {
 }
 
 /* ============================================================================
+ * 1탭 전체 최신 버전 강제 갱신 (기존 [새로고침] 버튼 통합 · v1.0.8)
+ * ========================================================================== */
+function consumeRefreshContext() {
+    // 주소창에 남은 캐시 우회 파라미터(?_r=...)를 깔끔하게 제거
+    try {
+        const curUrl = new URL(window.location.href);
+        if (curUrl.searchParams.has('_r')) {
+            curUrl.searchParams.delete('_r');
+            const cleanQs = curUrl.searchParams.toString();
+            const cleanPath = curUrl.pathname + (cleanQs ? `?${cleanQs}` : '') + curUrl.hash;
+            window.history.replaceState(null, '', cleanPath);
+        }
+    } catch {
+        // URL 정리 실패 시 무시
+    }
+
+    try {
+        const raw = sessionStorage.getItem(REFRESH_CTX_KEY);
+        if (!raw) return null;
+        sessionStorage.removeItem(REFRESH_CTX_KEY);
+        return JSON.parse(raw);
+    } catch {
+        return null;
+    }
+}
+
+function forceAppRefresh() {
+    if (isLoadingActive || isAuthSubmitting) return;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        showToast('인터넷 연결이 끊겨 있습니다. 연결 후 다시 새로고침해 주세요.');
+        return;
+    }
+
+    if (state.dirtyIds.size > 0) {
+        const ok = window.confirm(
+            `아직 저장하지 않은 출석 체크 ${state.dirtyIds.size}명이 있습니다.\n` +
+            `새로고침해도 임시저장은 유지되지만, 먼저 [우리 반 저장]을 권장합니다.\n` +
+            `최신 버전으로 새로고침할까요?`
+        );
+        if (!ok) return;
+    }
+
+    try {
+        sessionStorage.setItem(REFRESH_CTX_KEY, JSON.stringify({
+            date: state.date,
+            activeTab: state.activeTab,
+            reportSubTab: state.reportSubTab,
+            adminSubTab: state.adminSubTab
+        }));
+    } catch {
+        // sessionStorage 불가 환경에서도 리로드는 정상 진행
+    }
+
+    isIntentionalReload = true;
+    stopAutoSync(false);
+    setLoading(true, '최신 버전 및 출석부 불러오는 중...');
+
+    const nextUrl = new URL(window.location.href);
+    nextUrl.searchParams.set('_r', String(Date.now()));
+    window.location.replace(nextUrl.toString());
+}
+
+/* ============================================================================
  * 30초 무로딩 자동 갱신 엔진 (5대 일시정지 안전장치 포함)
  * ========================================================================== */
 function isAwardDraftDirty() {
@@ -247,7 +313,6 @@ async function runSilentVersionCheck() {
         const serverVer = String(verRes.data_version || '');
 
         if (serverVer && serverVer !== lastKnownDataVersion) {
-            // 통신 도중 사용자가 입력이나 모달을 열었다면 이번 주기는 안전하게 보류
             if (shouldPauseAutoSync(true)) return;
             await loadDateData(state.date, { silent: true });
         } else {
@@ -265,14 +330,13 @@ async function runSilentVersionCheck() {
             showToast(msg);
             openAuthModal();
         }
-        // 일시적 네트워크 오류는 사용자 작업을 방해하지 않도록 조용히 무시하고 다음 주기에 재시도
     } finally {
         isSilentChecking = false;
     }
 }
 
 /* ============================================================================
- * 서버 데이터 로드 (일반 로드 · 무로딩 silent 로드 분리)
+ * 서버 데이터 로드 (일반 로드 · 무로딩 silent 로드 · 강제 새로고침 복귀 분리)
  * ========================================================================== */
 async function loadDateData(targetDate, opts = {}) {
     const isSilent = Boolean(opts.silent);
@@ -300,7 +364,6 @@ async function loadDateData(targetDate, opts = {}) {
         return false;
     }
 
-    // 무로딩 백그라운드 갱신 도중 날짜 변경·입력 시작·모달 오픈이 일어났다면 덮어쓰지 않고 중단
     if (isSilent && (state.date !== targetDate || shouldPauseAutoSync(true))) {
         return false;
     }
@@ -320,9 +383,13 @@ async function loadDateData(targetDate, opts = {}) {
         autoSyncSupported = true;
         updateHeaderRoleBadge(true);
 
-        if (!isSilent && (opts.isFreshLogin || prevRole !== state.authUser?.role)) {
-            state.activeTab = isViewer() ? 'report' : 'check';
-            switchTab(state.activeTab, true);
+        if (!isSilent) {
+            if (opts.isManualHardRefresh) {
+                switchTab(state.activeTab, true);
+            } else if (opts.isFreshLogin || prevRole !== state.authUser?.role) {
+                state.activeTab = isViewer() ? 'report' : 'check';
+                switchTab(state.activeTab, true);
+            }
         }
 
         renderAll(isSilent ? { noAnim: true } : {});
@@ -331,7 +398,13 @@ async function loadDateData(targetDate, opts = {}) {
 
         if (!isSilent) {
             const honorific = formatTeacherHonorific(state.authUser);
-            if (restored > 0) {
+            if (opts.isManualHardRefresh) {
+                showToast(
+                    restored > 0
+                        ? `최신 버전으로 갱신 완료 · 미저장 기록 ${restored}명을 복원했습니다.`
+                        : '최신 버전과 출석부 데이터를 불러왔습니다.'
+                );
+            } else if (restored > 0) {
                 showToast(
                     opts.isFreshLogin
                         ? `${honorific} 환영합니다! 미저장 기록 ${restored}명을 복원했습니다.`
@@ -648,6 +721,14 @@ function closeAuthModal() {
 function initApp() {
     initTheme();
 
+    const refreshCtx = consumeRefreshContext();
+    if (refreshCtx) {
+        if (refreshCtx.date) state.date = refreshCtx.date;
+        if (refreshCtx.activeTab) state.activeTab = refreshCtx.activeTab;
+        if (refreshCtx.reportSubTab) state.reportSubTab = refreshCtx.reportSubTab;
+        if (refreshCtx.adminSubTab) state.adminSubTab = refreshCtx.adminSubTab;
+    }
+
     document.getElementById('btnToggleTheme')?.addEventListener('click', () => {
         const next = toggleTheme();
         if (state.report) renderReportView();
@@ -662,7 +743,7 @@ function initApp() {
     });
 
     document.getElementById('btnOpenAuth')?.addEventListener('click', openAuthModal);
-    document.getElementById('btnRefresh')?.addEventListener('click', () => loadDateData(state.date));
+    document.getElementById('btnRefresh')?.addEventListener('click', forceAppRefresh);
 
     document.getElementById('btnToggleCodeVis')?.addEventListener('click', () => {
         const input = document.getElementById('inputAccessCode');
@@ -801,14 +882,17 @@ function initApp() {
     });
 
     window.addEventListener('beforeunload', (e) => {
-        if (state.dirtyIds.size > 0) {
+        if (!isIntentionalReload && state.dirtyIds.size > 0) {
             e.preventDefault();
             e.returnValue = '';
         }
     });
 
     if (getGasUrl() && getAccessCode()) {
-        loadDateData(state.date, { isFreshLogin: true });
+        loadDateData(state.date, {
+            isFreshLogin: !refreshCtx,
+            isManualHardRefresh: Boolean(refreshCtx)
+        });
     } else {
         openAuthModal();
     }
